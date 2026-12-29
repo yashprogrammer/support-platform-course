@@ -19,9 +19,12 @@ from aws_cdk import aws_dynamodb as ddb
 from aws_cdk import aws_ecr_assets as ecr_assets
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lam
+from aws_cdk import aws_lambda_event_sources as sources
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3vectors as s3v
+from aws_cdk import aws_scheduler as scheduler
+from aws_cdk import aws_scheduler_targets as targets
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
 from aws_cdk import aws_sqs as sqs
@@ -51,6 +54,10 @@ class SupportPlatform(cdk.Stack):
         steps = ddb.Table(self, "Steps", table_name=f"{NAME}-steps", partition_key=text("PK"), sort_key=text("SK"),
                           billing_mode=ddb.BillingMode.PAY_PER_REQUEST, **gone)
         big_steps = s3.Bucket(self, "BigSteps", auto_delete_objects=True, **private)
+        # The audit log: nobody can change or delete an entry for one day. Longer in production.
+        audit = s3.Bucket(self, "Audit", versioned=True, object_lock_enabled=True,
+                          object_lock_default_retention=s3.ObjectLockRetention.compliance(Duration.days(1)),
+                          **{**private, "removal_policy": RemovalPolicy.RETAIN})
         vector_bucket = f"{NAME}-{self.account}"
         vectors = s3v.CfnVectorBucket(self, "Vectors", vector_bucket_name=vector_bucket)
         s3v.CfnIndex(self, "Help", index_name="help", vector_bucket_arn=vectors.attr_vector_bucket_arn,
@@ -100,26 +107,72 @@ class SupportPlatform(cdk.Stack):
                 log_group=logs.LogGroup(self, f"log-{job}", log_group_name=f"/aws/lambda/{NAME}-{job}",
                                         retention=logs.RetentionDays.ONE_WEEK, **gone))
 
+        courier = function("courier", 512, 15, {"SECRETS_PATH": SECRETS})
+        courier_url = courier.add_function_url(auth_type=lam.FunctionUrlAuthType.NONE)      # it checks its own key
+        shared["COURIER_MCP_URL"] = f"{courier_url.url}mcp"
 
         api = function("api", 1024, 29, shared)
+        runs = function("runs", 2048, 300, shared)
+        payments, events = function("payments", 768, 30, shared), function("events", 768, 30, shared)
+        stream = function("stream", 512, 30, {**shared, "AUDIT_BUCKET": audit.bucket_name})
+        minute = function("minute", 512, 50, shared)
+        documents = function("documents", 2048, 300, shared)
+
+        # At most 4 chats at once: a new account runs only 10 functions at the same time.
+        for q, fn, most in (("runs", runs, 4), ("payments", payments, 2), ("events", events, 2),
+                            ("documents", documents, 2)):
+            fn.add_event_source(sources.SqsEventSource(queues[q], batch_size=1, max_concurrency=most,
+                                                       report_batch_item_failures=True))
+        new_row = lambda **key: lam.FilterCriteria.filter({                                 # noqa: E731
+            "eventName": ["INSERT"], "dynamodb": {"Keys": {k: {"S": v} for k, v in key.items()}}})
+        stream.add_event_source(sources.DynamoEventSource(
+            table, starting_position=lam.StartingPosition.TRIM_HORIZON, batch_size=10, retry_attempts=5,
+            bisect_batch_on_error=True, filters=[new_row(pk=["OUTBOX"]), new_row(sk=[{"prefix": "E#"}])]))
+        scheduler.Schedule(self, "EveryMinute", schedule=scheduler.ScheduleExpression.rate(Duration.minutes(1)),
+                           target=targets.LambdaInvoke(minute, retry_attempts=0))
 
         # ------------------------------------------------------------ who may do what
-        for fn in (api,):
+        for fn in (api, runs, payments, events, stream, minute, documents):
             table.grant_read_write_data(fn)
-        for fn in (api,):
+        for fn in (api, runs, payments, events):
             steps.grant_read_write_data(fn)
             big_steps.grant_read_write(fn)
             fn.add_to_role_policy(iam.PolicyStatement(
                 actions=["s3vectors:QueryVectors", "s3vectors:GetVectors"],
                 resources=[vectors.attr_vector_bucket_arn, f"{vectors.attr_vector_bucket_arn}/index/*"]))
-        for fn in (api,):
+        for fn in (api, documents):
             files.grant_read_write(fn)
             fn.add_to_role_policy(iam.PolicyStatement(
                 actions=[f"s3vectors:{a}" for a in ("PutVectors", "GetVectors", "DeleteVectors")],
                 resources=[vectors.attr_vector_bucket_arn, f"{vectors.attr_vector_bucket_arn}/index/*"]))
         secret = lambda k: self.format_arn(service="ssm", resource="parameter", resource_name=f"{NAME}{k}")   # noqa: E731
-        for fn in (api,):
+        for fn in (api, runs, payments, events, stream, minute, documents):
             fn.add_to_role_policy(iam.PolicyStatement(actions=["ssm:GetParametersByPath"], resources=[secret(""), secret("/*")]))
+        courier.add_to_role_policy(iam.PolicyStatement(actions=["ssm:GetParameter"], resources=[secret("/COURIER_MCP_KEY")]))
+        for q in queues.values():
+            for fn in (stream, minute):
+                q.grant_send_messages(fn)
+                fn.add_to_role_policy(iam.PolicyStatement(actions=["sqs:GetQueueUrl"], resources=[q.queue_arn]))
+        audit.grant_put(stream)
+        queues["documents"].grant_send_messages(documents)            # "look again in five seconds"
+        documents.add_to_role_policy(iam.PolicyStatement(actions=["sqs:GetQueueUrl"], resources=[queues["documents"].queue_arn]))
+
+        # One role for all shops, but the keys it gives out open only one shop: the
+        # shop's name is stamped on them, and the rule compares it with every row's key.
+        one_shop = iam.Role(self, "OneShop", role_name=f"{NAME}-one-shop", max_session_duration=Duration.hours(1),
+                            assumed_by=iam.SessionTagsPrincipal(iam.ArnPrincipal(runs.role.role_arn)))
+        mine = "T#${aws:PrincipalTag/tenant}"
+        rows = {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [mine, f"{mine}#*"]},
+                "Null": {"dynamodb:LeadingKeys": "false"}}
+        one_shop.add_to_policy(iam.PolicyStatement(resources=[table.table_arn], conditions=rows, actions=[
+            f"dynamodb:{a}" for a in ("GetItem", "Query", "PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem")]))
+        one_shop.add_to_policy(iam.PolicyStatement(         # and hand over an event
+            resources=[table.table_arn], actions=["dynamodb:PutItem"],
+            conditions={"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["OUTBOX"]},
+                        "Null": {"dynamodb:LeadingKeys": "false"}}))
+        runs.add_to_role_policy(iam.PolicyStatement(actions=["sts:AssumeRole", "sts:TagSession"],
+                                                    resources=[one_shop.role_arn]))
+        runs.add_environment("TENANT_ROLE_ARN", one_shop.role_arn)
 
         # ------------------------------------------------------------ front door
         # One https address for the pages and the API. No CloudFront: AWS refuses it on a new
@@ -142,6 +195,7 @@ class SupportPlatform(cdk.Stack):
         for key, value in {"COGNITO_POOL": pool.user_pool_id, "COGNITO_CLIENT": client.user_pool_client_id,
                            "COGNITO_DOMAIN": login_host}.items():
             api.add_environment(key, value)
+        events.add_environment("SITE_URL", web.api_endpoint)          # the link in our emails
         # The admin page manages logins. Our code keeps each admin inside their own shop.
         pool.grant(api, *(f"cognito-idp:{a}" for a in ("ListUsers", "AdminCreateUser", "AdminUpdateUserAttributes",
                                                        "AdminEnableUser", "AdminDisableUser", "AdminUserGlobalSignOut")))
@@ -173,9 +227,9 @@ class SupportPlatform(cdk.Stack):
                 subscribers=[budgets.CfnBudget.SubscriberProperty(subscription_type="SNS", address=topic.topic_arn)])])
 
         for key, value in {"VectorsBucket": vector_bucket, "FilesBucket": files.bucket_name,
-                           "StepsBucket": big_steps.bucket_name,
                            "Site": web.api_endpoint, "Pool": pool.user_pool_id, "Client": client.user_pool_client_id,
                            "LoginHost": login_host,
+                           "AuditBucket": audit.bucket_name, "OneShopRole": one_shop.role_arn, "CourierUrl": courier_url.url,
                            "AlarmTopic": topic.topic_arn}.items():
             cdk.CfnOutput(self, key, value=value)
 

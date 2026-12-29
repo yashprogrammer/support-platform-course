@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from decimal import Decimal
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from ..ai.models import scope
 from ..core.config import Settings
 from ..core.ports import Check, Conflict, Delete, Message, Put
 
@@ -40,11 +42,45 @@ def from_dynamo(x):
     return x
 
 
+class ShopKeys:
+    """Short-lived AWS keys that open the rows of one shop and no other. While
+    the agents work for a shop, every database call uses these. A bug in our
+    own tenant checks would then get "access denied", not another shop's data."""
+
+    def __init__(self, role_arn: str, region: str):
+        self.role, self.region, self.kept = role_arn, region, {}
+        self.sts = boto3.client("sts", region_name=region)
+
+    def session(self, tenant: str) -> boto3.Session:
+        session, until = self.kept.get(tenant, (None, 0))
+        if until < time.time():
+            c = self.sts.assume_role(RoleArn=self.role, RoleSessionName=tenant, DurationSeconds=3600,
+                                     Tags=[{"Key": "tenant", "Value": tenant}])["Credentials"]
+            session = boto3.Session(c["AccessKeyId"], c["SecretAccessKey"], c["SessionToken"], self.region)
+            self.kept[tenant] = session, time.time() + 3000
+        return session
+
+
 class DynamoTable:
-    def __init__(self, name: str, region: str):
-        self.name = name
-        self.table = boto3.resource("dynamodb", region_name=region).Table(name)
-        self.client = self.table.meta.client       # speaks plain Python types
+    def __init__(self, name: str, region: str, shop_keys: ShopKeys | None = None):
+        self.name, self.region, self.shop_keys = name, region, shop_keys
+        self.own = boto3.resource("dynamodb", region_name=region).Table(name)
+        self.per_shop: dict = {}
+
+    @property
+    def table(self):
+        who = scope.get()                          # set while the agents work on a run
+        if not (self.shop_keys and who):
+            return self.own
+        session = self.shop_keys.session(who.tenant)
+        kept = self.per_shop.get(who.tenant)
+        if not kept or kept[0] is not session:
+            kept = self.per_shop[who.tenant] = session, session.resource("dynamodb").Table(self.name)
+        return kept[1]
+
+    @property
+    def client(self):
+        return self.table.meta.client              # speaks plain Python types
 
     def get(self, pk, sk):
         got = self.table.get_item(Key={"pk": pk, "sk": sk}, ConsistentRead=True)
@@ -270,10 +306,11 @@ def open_aws(cfg: Settings):
     from langgraph_checkpoint_aws import DynamoDBSaver
 
     from . import Storage, open_files
+    shop_keys = ShopKeys(cfg.tenant_role_arn, cfg.aws_region) if cfg.tenant_role_arn else None
     # consistent_read: a second worker must see the newest step, not one from a moment ago.
     saver = DynamoDBSaver(table_name=cfg.steps_table_name, region_name=cfg.aws_region, consistent_read=True,
                           s3_offload_config={"bucket_name": cfg.steps_bucket} if cfg.steps_bucket else None)
-    return Storage(DynamoTable(cfg.table_name, cfg.aws_region),
+    return Storage(DynamoTable(cfg.table_name, cfg.aws_region, shop_keys),
                    SqsQueue(cfg.table_name, cfg.aws_region), saver, open_files(cfg))
 
 

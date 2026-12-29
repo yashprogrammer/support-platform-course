@@ -37,6 +37,7 @@ class Settings:
     visibility_seconds: float = 30.0       # an unfinished message comes back after this
     steps_bucket: str = ""                # AWS: saved steps over 350 KB
     vectors_bucket: str = ""              # AWS: help articles in S3 Vectors ("" = in the table)
+    tenant_role_arn: str = ""             # AWS: a role that can only open one shop
     secrets_path: str = ""                # AWS: read API keys from Parameter Store
     # identity
     jwt_secret: str = DEV_SECRET
@@ -105,6 +106,8 @@ class Settings:
             issues.append("MODEL is fake")
         if self.store == "sqlite":
             issues.append("STORE is sqlite (one machine only)")
+        if not self.courier_mcp_url.startswith("https://"):
+            issues.append("COURIER_MCP_URL is not an https address")
         if self.crash_at:
             issues.append("CRASH_AT is set")
         return issues

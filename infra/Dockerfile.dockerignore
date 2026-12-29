@@ -3,6 +3,7 @@
 !uv.lock
 !README.md
 !src
+!servers/courier_server.py
 !data/shops
 !data/tau2/db.json
 **/__pycache__

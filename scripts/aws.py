@@ -26,7 +26,6 @@ from dotenv import dotenv_values
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NAME, OUT = os.getenv("PLATFORM_NAME", "support-platform"), ROOT / "infra" / "outputs.json"
 LOGIN = ROOT / ".aws-login.json"
-LAPTOP = ROOT / ".env.aws"
 PEOPLE = {"chen": ("chen_silva_7485", "customer"), "fatima": ("fatima_anderson_7445", "customer"),
           "isabella": ("isabella_brown_3584", "customer"), "amy": ("amy", "approver"),
           "sam": ("sam", "senior_approver"), "ada": ("ada", "admin")}
@@ -92,14 +91,8 @@ def finish() -> None:
     o = outputs()
     if not boto3.resource("dynamodb").Table(NAME).get_item(Key={"pk": "T#urban-nest", "sk": "DOCS"}).get("Item"):
         load_shops()
-    LAPTOP.write_text("".join(f"{k}={v}\n" for k, v in {
-        "STORE": "aws", "TABLE_NAME": NAME, "STEPS_TABLE_NAME": f"{NAME}-steps", "AWS_REGION": boto3.Session().region_name,
-        "STEPS_BUCKET": o["StepsBucket"], "VECTORS_BUCKET": o["VectorsBucket"], "FILES_BUCKET": o["FilesBucket"],
-        "SITE_URL": o["Site"],
-        "SEARCH_MODELS": "fastembed"}.items()))
     people(o["Pool"])
     print(f"\nReady: {o['Site']}\nDemo logins: {LOGIN.name}")
-    print(f"Start the worker with: uv run --env-file {LAPTOP.name} python -m support_platform.app.worker")
 
 
 def help_centre() -> tuple:
@@ -177,7 +170,7 @@ def down() -> None:
     for page in ssm.get_paginator("get_parameters_by_path").paginate(Path=f"/{NAME}/"):
         for p in page["Parameters"]:
             ssm.delete_parameter(Name=p["Name"])
-    print("Gone.")
+    print(f"Gone. The audit bucket {o['AuditBucket']} is locked for one day. Delete it tomorrow in the S3 console.")
 
 
 if __name__ == "__main__":

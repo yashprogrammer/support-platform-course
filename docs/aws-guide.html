@@ -91,6 +91,17 @@ const GUIDES = [
   {t: "Run the checks", why: "reset loads fresh demo data, because the check needs an order that nobody returned yet. Start the worker again in another terminal before the second line.",
    c: ["uv run python scripts/aws.py reset", "uv run python scripts/aws_check.py"], see: "Eight lines that start with “ok”."},
   COST, DOWN]},
+{n: "19", name: "Agents", goal: "You can close the laptop.", steps: [
+  SIGN_IN, ACCOUNT, INSTALL,
+  {t: "How many functions may run at once?", why: "A new account starts with a low limit. Our platform is built for 10.",
+   c: ["aws lambda get-account-settings --query AccountLimit.ConcurrentExecutions"], see: "10 or more."},
+  {t: "Deploy", c: ["uv run python scripts/aws.py deploy"], see: "The address of your platform. Seven more functions exist now."},
+  {t: "Close the laptop", why: "Really. Then ask for a return on your phone.", see: "The answer comes without your laptop."},
+  {t: "Follow one refund", why: "Open DynamoDB, table support-platform. Look for REFUND# in the shop T#urban-nest, then open the audit bucket in S3.",
+   see: "The refund is “paid”, and the bucket has a file for the same change. Try to delete that version of the file: AWS refuses."},
+  {t: "Run the checks", why: "reset loads fresh demo data. Then every use case runs through the public address.",
+   c: ["uv run python scripts/aws.py reset", "uv run python scripts/aws_check.py"], see: "Every line starts with “ok”. This takes about 12 minutes and holds about 30 real chats with your AI key."},
+  COST, {...DOWN, help: [...DOWN.help, ["One bucket is still there", "The audit bucket is locked for one day. Delete it in the S3 console tomorrow."]]}]},
 ];
 const $ = id => document.getElementById(id), el = (tag, cls, text) => Object.assign(document.createElement(tag), {className: cls || "", textContent: text ?? ""});
 const store = {get: (k, d) => { try { return JSON.parse(localStorage.getItem("kna-" + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("kna-" + k, JSON.stringify(v)); } catch { /* private window */ } }};

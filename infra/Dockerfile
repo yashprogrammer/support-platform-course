@@ -19,6 +19,7 @@ FROM public.ecr.aws/lambda/python:3.13
 COPY --from=build /deps /var/task
 COPY --from=build /models /opt/models
 COPY src /var/task/src
+COPY servers/courier_server.py /var/task/servers/
 COPY data/shops /var/task/data/shops
 COPY data/tau2/db.json /var/task/data/tau2/db.json
 ENV PYTHONPATH=/var/task/src SEARCH_MODELS=fastembed SEARCH_CACHE_DIR=/opt/models HF_HUB_OFFLINE=1

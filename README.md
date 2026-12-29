@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `18-aws-login-and-api`.** Its guide is [docs/steps/18-aws-login-and-api.md](docs/steps/18-aws-login-and-api.md).
+> **You are looking at branch `19-aws-agents`.** Its guide is [docs/steps/19-aws-agents.md](docs/steps/19-aws-agents.md).
 
 <details>
   <summary>Table of contents</summary>
