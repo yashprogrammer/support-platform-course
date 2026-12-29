@@ -29,12 +29,13 @@ class Principal:
 
 @dataclass(frozen=True)
 class Handoff:
-    """`agent` works for `user_id` in run `run_id`."""
+    """`agent` works for `user_id` in run `run_id`, attempt `epoch`."""
     tenant: str
     user_id: str
     agent: str
     run_id: str
     conversation_id: str
+    epoch: int
 
 
 class Identity:

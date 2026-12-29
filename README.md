@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `10-queue`.** Its guide is [docs/steps/10-queue.md](docs/steps/10-queue.md).
+> **You are looking at branch `11-crash-recovery`.** Its guide is [docs/steps/11-crash-recovery.md](docs/steps/11-crash-recovery.md).
 
 <details>
   <summary>Table of contents</summary>

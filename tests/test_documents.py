@@ -198,6 +198,25 @@ def test_without_a_key_only_plain_text_works(api, desk):
     assert desk.open(desk.upload("a.txt", b"We open at nine."))["status"] == "ready"
 
 
+def test_a_short_outage_does_not_matter_and_a_long_one_is_reported(make_shop):
+    for name, broken, status in (("short", 2, "ready"), ("long", 99, "failed")):
+        shop = make_shop(name)
+        lib, pia = shop.p.library, shop.staff("pia", "platform_admin", "platform")
+        lib.parser = PretendParser(GUIDE, broken=broken)
+        doc = lib.create(pia, "urban-nest", "a.pdf", 4, "customer")["id"]
+        lib.receive("urban-nest", doc, b"%PDF")
+        lib.uploaded(pia, "urban-nest", doc)
+        for _ in range(12):
+            for _ in range(5):
+                try:
+                    shop.worker.drain()
+                    break
+                except ConnectionError:
+                    pass
+            clock.travel(120)
+        assert lib.read("urban-nest", doc)["status"] == status
+
+
 def test_the_shops_own_articles_are_documents_too(desk):
     docs = desk.list().json()["documents"]
     assert len(docs) == 60 and all(d["live"] for d in docs)

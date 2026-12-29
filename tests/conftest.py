@@ -30,7 +30,7 @@ class Shop:
 
     def __init__(self, path, **settings):
         kw = {k: settings.pop(k) for k in ("model_factory", "checks") if k in settings}
-        self.p = build(Settings(sqlite_path=str(path), **settings), **kw)
+        self.p = build(Settings(sqlite_path=str(path), lease_seconds=5, **settings), **kw)
         self.table, self.worker = self.p.storage.table, Worker(self.p)
 
     def user(self, tenant=URBAN, user_id=DEMO_CUSTOMER):
@@ -78,7 +78,7 @@ class Shop:
         run = self.p.runs.start(tenant, user_id, text)
         run = self.p.runs.claim(tenant, run["id"])
         return self.p.identity.sign_handoff(Handoff(
-            tenant, user_id, agent, run["id"], run["conversation_id"])), run
+            tenant, user_id, agent, run["id"], run["conversation_id"], run["epoch"])), run
 
     def call(self, token, tool, yes=True, **args):
         return self.p.gate.call(token, tool, args, confirm=lambda q: {"yes": yes, "plan": q["plan"]})

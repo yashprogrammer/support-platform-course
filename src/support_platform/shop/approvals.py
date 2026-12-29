@@ -1,6 +1,7 @@
 """A person decides. The request can wait for days without a running server.
 
-The wait is a database record plus a deadline. The rules:
+The wait is a database record plus a deadline that is checked every minute, on
+a laptop and on AWS. The rules:
 
   * the approver sees facts from the system, never the agent's words,
   * nobody approves their own request,

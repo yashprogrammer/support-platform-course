@@ -15,8 +15,9 @@ from collections.abc import Callable
 from ..ai.checks import Checks
 from ..core import keys
 from ..core.clock import DAY, now
+from ..core.faults import Faults
 from ..core.journal import event
-from ..core.ports import Conflict, Put, Queue, Table
+from ..core.ports import Check, Conflict, Put, Queue, Table
 from ..integrations.courier import Courier, CourierDown
 from ..knowledge.search import Search
 from ..security.gate import ACTIONS, PolicyGate, Ruling
@@ -36,6 +37,10 @@ LABELS = {
 }
 
 
+class LeaseLost(Exception):
+    """Another worker took over this run. Stop at once, change nothing."""
+
+
 class NeedsPerson(NotPossible):
     """Allowed only with a person's approval."""
 
@@ -49,14 +54,15 @@ Confirm = Callable[[dict], dict]          # shows the plan, returns {"yes": bool
 
 class ToolGate:
     def __init__(self, table: Table, identity: Identity, policy: PolicyGate, checks: Checks,
-                 search: Search, courier: Courier, queue: Queue):
+                 search: Search, courier: Courier, queue: Queue, faults: Faults | None = None):
         self.table, self.identity, self.policy = table, identity, policy
         self.checks, self.search, self.courier, self.queue = checks, search, courier, queue
+        self.faults = faults or Faults()
 
     # ------------------------------------------------------------ the door
     def call(self, token: str, tool: str, args: dict, confirm: Confirm) -> str:
         """Run one tool for one agent. Always returns text the agent can read;
-        only a faked identity raises."""
+        only a lost lease or a faked identity raises."""
         who = self.identity.open_handoff(token)
         self._still_ours(who)
         if "order_id" in args:                         # models often drop the "#"
@@ -82,6 +88,7 @@ class ToolGate:
             self._event(who, "handoff", f"{e} is not answering", reason="service_down")
             result = "UNAVAILABLE: this system is down. Do not try again. A person will follow up."
         self._event(who, "tool_result", tool, tool=tool, args=args, agent=who.agent, result=result)
+        self.faults.hit("after_first_tool")
         return result
 
     def _event(self, who: Handoff, kind: str, text: str, **data) -> None:
@@ -91,6 +98,8 @@ class ToolGate:
         run = self.table.get(keys.run(who.tenant, who.run_id), "RUN")
         if not run or run["user_id"] != who.user_id:
             raise NotAllowed("this run belongs to someone else")
+        if run["epoch"] != who.epoch or run["status"] != "running":
+            raise LeaseLost(who.run_id)
 
     def _allowed(self, who: Handoff, tool: str, **context) -> Ruling:
         if tool not in ACTIONS:
@@ -205,7 +214,7 @@ class ToolGate:
             return refusal
         try:
             return self.commit(tool, args, tenant=who.tenant, user_id=who.user_id, agent=who.agent,
-                               chain=who.conversation_id)
+                               chain=who.conversation_id, who=who)
         except NeedsPerson as e:                         # another refund got in first
             return self._propose(who, tool, args, p, str(e))
 
@@ -260,9 +269,10 @@ class ToolGate:
         return f"NOT DONE: the customer did not agree.{said}"
 
     def commit(self, tool: str, args: dict, *, tenant: str, user_id: str, agent: str, chain: str,
-               approval: dict | None = None) -> str:
+               who: Handoff | None = None, approval: dict | None = None) -> str:
         """Save the change. Works from fresh data every time: if anything moved
         since we read it, the database refuses, and we start again."""
+        self.faults.hit("before_refund_saved")
         for _ in range(6):
             order = self.table.get(keys.shop(tenant), f"ORDER#{args['order_id']}") if "order_id" in args else None
             user_before = self.table.get(keys.shop(tenant), f"USER#{user_id}")
@@ -277,6 +287,8 @@ class ToolGate:
                 raise (NeedsPerson if ruling.needs_person else NotPossible)(ruling.reason)
             result = f"DONE: {p.summary}"
             ops = []
+            if who:                                      # only the current lease holder may save
+                ops.append(Check(keys.run(tenant, who.run_id), "RUN", {"epoch": who.epoch}))
             if p.order:
                 ops.append(Put(p.order))
             if p.user != user_before:
@@ -293,12 +305,15 @@ class ToolGate:
             try:
                 self.table.write(*ops)
             except Conflict:
+                if who:
+                    self._still_ours(who)                # taken over? then stop
                 if approval:
                     fresh = self.table.get(approval["pk"], approval["sk"])
                     if fresh["status"] != "approved":
                         return "DONE: already carried out."
                     approval = fresh
                 continue
+            self.faults.hit("after_refund_saved")
             if refund and refund["status"] == "pending":
                 self.queue.send("payments", {"tenant": tenant, "refund_id": refund["id"]})
             return result
@@ -340,6 +355,7 @@ class ToolGate:
                  "refunded_in_last_24h": usd(self._refunded_today(who.tenant, who.user_id)[1]),
                  "why_a_person": proposal["why"]}
         self.table.write(
+            Check(pk, "RUN", {"epoch": who.epoch}),
             *request_ops(approval_id, who, proposal["tool"], proposal["args"], p, facts))
         self._event(who, "approval", "Sent to a person for approval", approval_id=approval_id)
         return done

@@ -1,17 +1,25 @@
-"""One customer message = one run.
+"""Crash-safe runs. One customer message = one run.
 
-  start    save the run and the message, then put the run in the queue
-  claim    a worker takes the run
-  update   save its progress and, at the end, the answer
+  start    save the run, the message and an outbox event together
+  claim    a worker takes a lease and raises `epoch` by one
+  renew    a background thread keeps the lease alive while the worker works
+  finish   save the answer, but only if we still hold the lease
+  recover  the worker looks for expired leases and queues those runs again
 
-A run that a killed worker had taken stays "running" for ever. Nobody notices.
+If a worker dies, its lease runs out, another worker claims the run and
+LangGraph continues from the last saved step. If the first worker was only
+slow, its old `epoch` no longer matches and the database refuses its writes.
 """
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager, suppress
+
 from ..core import keys
-from ..core.clock import now
-from ..core.journal import message
+from ..core.clock import now, stamp
+from ..core.journal import event, message
 from ..core.ports import Conflict, Put, Queue, Table
+from .toolgate import LeaseLost
 
 OPEN = ("queued", "running", "waiting_confirmation")
 
@@ -21,8 +29,8 @@ class Busy(Exception):
 
 
 class Runs:
-    def __init__(self, table: Table, queue: Queue):
-        self.table, self.queue = table, queue
+    def __init__(self, table: Table, queue: Queue, lease_seconds: float = 30, max_attempts: int = 3):
+        self.table, self.queue, self.lease, self.max_attempts = table, queue, lease_seconds, max_attempts
 
     # ------------------------------------------------------------ starting
     def conversation(self, tenant: str, user_id: str, conversation_id: str) -> dict | None:
@@ -47,7 +55,7 @@ class Runs:
         conversation = {**conversation, "run_id": run_id, "status": "open"}
         run = {"pk": keys.run(tenant, run_id), "sk": "RUN", "id": run_id, "tenant": tenant,
                "user_id": user_id, "conversation_id": conversation["id"], "input": text,
-               "status": "queued", "at": now()}
+               "status": "queued", "epoch": 0, "attempts": 0, "at": now()}
         try:
             self.table.write(
                 Put(conversation), Put(run),
@@ -75,7 +83,7 @@ class Runs:
         """The customer replied to "shall I go ahead?". Continue the run."""
         if run["status"] != "waiting_confirmation":
             raise Busy("Nothing is waiting for an answer.")
-        run = {**run, "status": "queued",
+        run = {**run, "status": "queued", "attempts": 0,
                "answer": {"yes": yes, "text": text, "plan": run["question"]["plan"],
                           "interrupt": run["question"]["interrupt"]}}
         try:
@@ -91,7 +99,11 @@ class Runs:
         run = self.get(tenant, run_id)
         if not run or run["status"] != "queued":
             return None
-        run |= {"status": "running"}
+        if run["attempts"] >= self.max_attempts:
+            self._park(run)
+            return None
+        run |= {"status": "running", "epoch": run["epoch"] + 1, "attempts": run["attempts"] + 1,
+                "gpk": "RUNS#leased", "gsk": stamp(now() + self.lease)}
         try:
             self.table.write(Put(run))
             return run
@@ -99,16 +111,69 @@ class Runs:
             return None
 
     def update(self, run: dict, *also: Put, **changes) -> dict:
-        """Change the run and save everything that belongs to it together."""
+        """Change the run, but only while we hold the lease."""
         for _ in range(8):
             fresh = self.get(run["tenant"], run["id"])
+            if fresh["epoch"] != run["epoch"] or fresh["status"] != "running":
+                raise LeaseLost(run["id"])
             fresh |= changes
+            if fresh["status"] != "running":              # no lease needed any more
+                fresh.pop("gpk", None), fresh.pop("gsk", None)
             try:
                 self.table.write(Put(fresh), *also)
                 return fresh
             except Conflict:
                 continue
-        raise Conflict(run["id"])
+        raise LeaseLost(run["id"])
+
+    @contextmanager
+    def keep_lease(self, run: dict):
+        """Renew in the background at a third of the lease time."""
+        stop = threading.Event()
+
+        def renew():
+            while not stop.wait(self.lease / 3):
+                try:
+                    self.update(run, gsk=stamp(now() + self.lease))
+                except LeaseLost:
+                    return
+        t = threading.Thread(target=renew, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            t.join()
+
+    def retry_later(self, run: dict) -> None:
+        """Our own error, not a crash: hand the run back at once."""
+        self.update(run, status="queued")
+        self._queue(run)
+
+    # ------------------------------------------------------------ recovering
+    def recover(self) -> int:
+        """Find runs whose worker went silent and queue them again."""
+        expired = self.table.due("RUNS#leased", stamp())
+        for run in expired:
+            run = {k: v for k, v in run.items() if k not in ("gpk", "gsk")}
+            try:
+                self.table.write(
+                    Put({**run, "status": "queued"}),
+                    event(run["tenant"], run["id"], "step", "Picking up where we left off"))
+            except Conflict:
+                continue                                  # it was renewed or finished
+            self._queue(run)
+        return len(expired)
+
+    def _park(self, run: dict) -> None:
+        """Too many failures: stop, tell the customer, call a person."""
+        run |= {"status": "parked"}
+        with suppress(Conflict):
+            self.table.write(
+                Put(run), event(run["tenant"], run["id"], "alarm", "Run parked after repeated failures"),
+                message(run["tenant"], run["conversation_id"], "assistant",
+                        "Something went wrong on our side. A person will take over from here."),
+                ticket(run["tenant"], run["conversation_id"], run["user_id"], "run_failed"))
 
 
 def ticket(tenant: str, conversation_id: str, user_id: str, reason: str) -> Put:

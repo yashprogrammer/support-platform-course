@@ -6,6 +6,7 @@ from typing import Protocol
 
 from ..core import keys
 from ..core.clock import now
+from ..core.faults import Faults
 from ..core.journal import message
 from ..core.ports import Conflict, Put, Table
 from .shop import cents, usd
@@ -38,8 +39,8 @@ class MockProvider:
 
 
 class PaymentWorker:
-    def __init__(self, table: Table, provider: Provider):
-        self.table, self.provider = table, provider
+    def __init__(self, table: Table, provider: Provider, faults: Faults | None = None):
+        self.table, self.provider, self.faults = table, provider, faults or Faults()
 
     def handle(self, body: dict) -> None:
         tenant, sk = body["tenant"], f"REFUND#{body['refund_id']}"
@@ -49,6 +50,7 @@ class PaymentWorker:
         for m in refund["money"]:
             if not m["done"] and not m["method"].startswith("gift_card"):
                 self.provider.move(keys.new_id("pay"), m["method"], m["cents"])
+        self.faults.hit("after_provider_paid")
         for _ in range(6):
             refund = self.table.get(keys.shop(tenant), sk)
             if refund["status"] == "paid":
@@ -72,4 +74,4 @@ class PaymentWorker:
                 return self.table.write(*ops)
             except Conflict:
                 continue
-        raise Conflict(refund["id"])
+        raise Conflict(refund["id"])               # the queue will try again

@@ -40,8 +40,11 @@ class Settings:
     llama_cloud_api_key: str = ""
     llama_cloud_url: str = "https://api.cloud.llamaindex.ai"      # Europe: https://api.cloud.eu.llamaindex.ai
     # requests
+    lease_seconds: float = 30.0
+    max_attempts: int = 3
     requests_per_min: int = 120          # per signed-in user
     trace: str = ""                       # langfuse | "" (off)
+    crash_at: str = ""                    # demos and tests: die at this point, once
 
     @classmethod
     def from_env(cls, **override) -> Settings:
@@ -63,4 +66,6 @@ class Settings:
             issues.append("MODEL is fake")
         if not self.courier_mcp_url.startswith("https://"):
             issues.append("COURIER_MCP_URL is not an https address")
+        if self.crash_at:
+            issues.append("CRASH_AT is set")
         return issues

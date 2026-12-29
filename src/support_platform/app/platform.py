@@ -12,6 +12,7 @@ from ..ai.checks import Checks, build_checks
 from ..ai.models import Models
 from ..core import tracing
 from ..core.config import Settings
+from ..core.faults import Faults
 from ..integrations.courier import Courier
 from ..knowledge.documents import Library
 from ..knowledge.reader import LlamaParse
@@ -42,6 +43,7 @@ class Platform:
     payments: PaymentWorker
     team: Team
     engine: Engine
+    faults: Faults
 
 
 def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | None = None, parser=None) -> Platform:
@@ -56,8 +58,9 @@ def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | N
     search = build_search(cfg, table)
     models = Models(cfg, model_factory)
     courier = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key)
-    gate = ToolGate(table, identity, policy, checks, search, courier, storage.queue)
-    runs = Runs(table, storage.queue)
+    faults = Faults(cfg.crash_at, f"{cfg.sqlite_path}.crashed-{cfg.crash_at}" if cfg.crash_at else "")
+    gate = ToolGate(table, identity, policy, checks, search, courier, storage.queue, faults)
+    runs = Runs(table, storage.queue, cfg.lease_seconds, cfg.max_attempts)
     team = Team(gate, models, identity, table, storage.checkpointer)
     return Platform(
         cfg, storage, identity, policy, checks, search, models, gate, runs,
@@ -65,6 +68,6 @@ def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | N
         Helpdesk(table), build_people(cfg, table),
         Library(table, storage.queue, storage.files, search, models, checks,
                 parser or LlamaParse(cfg.llama_cloud_api_key, cfg.llama_cloud_url)),
-        PaymentWorker(table, MockProvider(table)),
+        PaymentWorker(table, MockProvider(table), faults),
         team,
-        Engine(table, runs, team, checks, search, models, identity))
+        Engine(table, runs, team, checks, search, models, identity), faults)

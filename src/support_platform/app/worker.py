@@ -33,11 +33,11 @@ class Worker:
         self.p.library.work(body)
 
     def step(self, queue: str) -> bool:
-        """Take one message out of the queue and handle it."""
+        """Handle one message. An error leaves it in the queue, so it comes
+        back; after five tries it lands in the dead-letter queue."""
         m = self.p.storage.queue.receive(queue)
         if m is None:
             return False
-        self.p.storage.queue.ack(m)
         handler = {"runs": self.do_run, "payments": self.do_payment, "events": self.do_event,
                    "documents": self.do_document}[queue]
         try:
@@ -45,9 +45,11 @@ class Worker:
         except Exception:
             log.exception("%s message failed (try %s)", queue, m.receives)
             return True
+        self.p.storage.queue.ack(m)
         return True
 
     def sweep(self) -> None:
+        self.p.runs.recover()
         self.p.approvals.move_up_late_ones()
 
     def drain(self, limit: int = 200) -> None:
@@ -68,7 +70,7 @@ class Worker:
                 self.stop.wait(idle)
 
     def start(self, run_threads: int = 4) -> list[threading.Thread]:
-        jobs = [(self.sweep, 5),
+        jobs = [(self.sweep, min(self.p.cfg.lease_seconds / 3, 5)),
                 (lambda: self.step("payments"), 0.2), (lambda: self.step("events"), 0.2),
                 (lambda: self.step("documents"), 0.5),
                 *[(lambda: self.step("runs"), 0.1)] * run_threads]

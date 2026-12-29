@@ -6,7 +6,7 @@ import pytest
 from support_platform.adapters import open_storage
 from support_platform.core import clock
 from support_platform.core.config import Settings
-from support_platform.core.ports import Conflict, Put
+from support_platform.core.ports import Check, Conflict, Delete, Put
 
 
 @pytest.fixture
@@ -33,6 +33,17 @@ def test_a_stale_write_is_refused(storage):
     with pytest.raises(Conflict):
         t.write(Put({"pk": "a", "sk": "1", "n": 9}))          # "new" but already there
     assert t.get("a", "1")["n"] == 1
+
+
+def test_all_or_nothing(storage):
+    t = storage.table
+    t.write(Put({"pk": "run", "sk": "RUN", "epoch": 2}))
+    with pytest.raises(Conflict):
+        t.write(Put({"pk": "a", "sk": "1"}), Check("run", "RUN", {"epoch": 1}))
+    assert t.get("a", "1") is None
+    t.write(Put({"pk": "a", "sk": "1"}), Check("run", "RUN", {"epoch": 2}))
+    t.write(Delete("a", "1"), Put({"pk": "a", "sk": "2"}))
+    assert [i["sk"] for i in t.query("a")] == ["2"]
 
 
 def test_query_by_prefix_in_order(storage):

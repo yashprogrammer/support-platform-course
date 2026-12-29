@@ -15,7 +15,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from ..core.clock import now
 from ..core.config import Settings
-from ..core.ports import Conflict, Delete, Message, Put
+from ..core.ports import Check, Conflict, Delete, Message, Put
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
@@ -96,6 +96,10 @@ class SqliteTable:
                     _store(c, {**op.item, "v": have + 1})
                 elif isinstance(op, Delete):
                     c.execute("DELETE FROM items WHERE pk=? AND sk=?", (op.pk, op.sk))
+                elif isinstance(op, Check):
+                    old = _read(c, op.pk, op.sk) or {}
+                    if any(old.get(k) != v for k, v in op.equals.items()):
+                        raise Conflict(f"check failed: {op.pk} {op.sk}")
         for op in ops:
             if isinstance(op, Put):
                 op.item["v"] = op.item.get("v", 0) + 1

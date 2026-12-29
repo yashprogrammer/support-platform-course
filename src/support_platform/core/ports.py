@@ -12,7 +12,7 @@ Rules every Table follows:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 
@@ -32,12 +32,20 @@ class Delete:
     sk: str
 
 
+@dataclass
+class Check:
+    """Write nothing, but fail the whole transaction unless this is true."""
+    pk: str
+    sk: str
+    equals: dict = field(default_factory=dict)
+
+
 class Table(Protocol):
     def get(self, pk: str, sk: str) -> dict | None: ...
     def query(self, pk: str, prefix: str = "", limit: int = 1000,
               newest_first: bool = False) -> list[dict]: ...
     def due(self, gpk: str, upto: str, limit: int = 100) -> list[dict]: ...
-    def write(self, *ops: Put | Delete) -> None: ...
+    def write(self, *ops: Put | Delete | Check) -> None: ...
     def increment(self, pk: str, sk: str, field: str, by: int,
                   ceiling: int | None = None) -> bool: ...
 

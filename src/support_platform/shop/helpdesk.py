@@ -28,6 +28,7 @@ WHY = {
     "service_down": "One of our systems did not answer",
     "risky_change": "The change looked risky",
     "agent_off": "The agent for this is switched off",
+    "run_failed": "The assistant failed several times",
     "not_resolved": "The assistant could not solve it",
 }
 

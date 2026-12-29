@@ -1,6 +1,13 @@
-"""One customer message, from start to finish: intake, agents, answer check.
+"""One customer message, from start to finish.
 
-Runs in a worker, not in the web server.
+    redact → 1 intake ─┬─ attack → polite refusal
+                       ├─ person → a human takes over
+                       ├─ faq    → cache, else search + write + check + cache
+                       └─ request→ supervisor and its team (may pause for a yes)
+    → 5 answer check (one rewrite, then a human) → save → 7 resolution
+
+Runs in a worker, not in the web server. Every step is saved, so `work()` can
+be called again after a crash and picks up where it stopped.
 """
 from __future__ import annotations
 
@@ -24,6 +31,7 @@ from ..security.identity import Handoff, Identity
 from ..security.switches import AgentOff, is_off
 from .agents import Acting, Team
 from .runs import Runs, ticket
+from .toolgate import LeaseLost
 
 log = logging.getLogger(__name__)
 REFUSAL = "I can't help with that. I can help with your own orders, returns, refunds and questions about the shop."
@@ -31,7 +39,6 @@ TO_PERSON = "I want to get this right, so a person will take over from here. The
 # The reply itself tells the customer that somebody will take care of it.
 PROMISED = re.compile(r"\b(person|human|colleague|specialist|someone|somebody|team member)\b[^.\n]{0,40}\b(will|is going to)\b", re.I)
 SEVERAL = re.compile(r"[,;]|\?.*\?|\b(and|also|plus)\b", re.I | re.S)        # maybe more than one question
-SORRY = "Something went wrong on our side. Please try again."
 
 
 class Engine:
@@ -49,13 +56,18 @@ class Engine:
         log.info("message from %s: %s", run["user_id"], run["input"])
         writer = recorder.set(lambda v: self._record(run, v))
         try:
-            return self._advance(run)
+            with self.runs.keep_lease(run):
+                return self._advance(run)
+        except LeaseLost:
+            log.warning("run %s was taken over by another worker", run_id)
+            return "lost"
         except AgentOff as e:
             log.warning("run %s: %s is switched off", run_id, e)
             return self._finish(run, TO_PERSON, person="agent_off")
         except Exception:
-            log.exception("run %s failed", run_id)
-            return self._finish(run, SORRY)
+            log.exception("run %s failed on attempt %s", run_id, run["attempts"])
+            self.runs.retry_later(run)
+            return "retry"
         finally:
             recorder.reset(writer)
 
@@ -69,7 +81,8 @@ class Engine:
                   "recursion_limit": 60, **traced(run)}
         text = run["input"]
         snapshot = self.team.supervisor.get_state(config)
-        if "answer" not in run:
+        started = any(m.id == run["id"] for m in snapshot.values.get("messages", []))
+        if not started:
             kind = self.checks.intake(text)
             if kind == "attack":
                 return self._finish(run, REFUSAL, config=config)
@@ -78,10 +91,14 @@ class Engine:
             if kind == "faq":
                 return self._faq(run, text, config)
             step = {"messages": [*_unanswered(snapshot), HumanMessage(text, id=run["id"])]}
+        elif snapshot.interrupts and run.get("answer", {}).get("interrupt") == snapshot.interrupts[0].id:
+            step = Command(resume={snapshot.interrupts[0].id: run["answer"]})
+        elif snapshot.interrupts:                       # crashed right after asking
+            return self._wait(run, snapshot.interrupts[0])
         else:
-            step = Command(resume={run["answer"]["interrupt"]: run["answer"]})
+            step = None                                 # crashed mid-way: continue
         context = Acting(self.identity.sign_handoff(Handoff(
-            run["tenant"], run["user_id"], "supervisor", run["id"], run["conversation_id"])),
+            run["tenant"], run["user_id"], "supervisor", run["id"], run["conversation_id"], run["epoch"])),
             self._briefing(run))
         reply = self._run_team(step, config, context, snapshot)
         if not isinstance(reply, str):
@@ -100,6 +117,8 @@ class Engine:
 
     def _run_team(self, step, config, context, snapshot):
         """Returns the reply, or the open question if the team needs a yes."""
+        if step is None and not snapshot.next:          # finished before the crash
+            return str(snapshot.values["messages"][-1].text)
         out = self.team.supervisor.invoke(step, config, context=context, durability="sync")
         if waiting := self.team.supervisor.get_state(config).interrupts:
             return waiting[0]
@@ -189,7 +208,7 @@ class Engine:
     # ------------------------------------------------------------ the end
     def _finish(self, run: dict, reply: str, *, person: str = "", config: dict | None = None,
                 kind: str = "request", found: list[dict] | None = None, unsolved: bool = False) -> str:
-        """Save the reply and close the run in one step."""
+        """Save the reply and close the run in one step, if we still own it."""
         tenant, cid = run["tenant"], run["conversation_id"]
         handed = person or next((e["data"].get("reason", "handoff") for e in self.table.query(
             keys.run(tenant, run["id"]), "EV#") if e["kind"] == "handoff"), "")

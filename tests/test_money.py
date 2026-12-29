@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from support_platform.agents.toolgate import LeaseLost
 from support_platform.core import clock
 from support_platform.core.ports import Put
 from support_platform.security.identity import NotAllowed
@@ -70,6 +71,16 @@ def test_two_refunds_at_the_same_moment_cannot_pass_the_limit_together(shop, two
     assert sum(r["cents"] for r in shop.refunds()) <= 20_000
 
 
+def test_bank_down_then_up(shop):
+    shop.p.payments.provider.fail_times = 2
+    shop.p.storage.queue.visibility = 0                        # retry at once
+    r = shop.answer(shop.ask(f"I want to return order {shop.orders()[2]['order_id']}"))
+    shop.p.approvals.decide(shop.staff(), shop.approvals()[0]["id"], True)
+    shop.worker.drain()
+    assert shop.refunds()[0]["status"] == "paid" and len(shop.bank()) == 1
+    assert "on its way" in shop.chat(r)[-1]
+
+
 def test_saying_no_changes_nothing(shop):
     o = shop.orders()[0]
     r = shop.answer(shop.ask(f"I want to return order {o['order_id']}"), yes=False)
@@ -81,6 +92,20 @@ def test_the_yes_covers_only_what_was_shown(shop):
     token, _ = shop.acting()
     out = shop.p.gate.call(token, RETURN, all_items(shop.orders()[0]), lambda q: {"yes": True, "plan": "another plan"})
     assert out.startswith("NOT DONE: the details changed") and shop.refunds() == []
+
+
+def test_a_worker_that_lost_its_lease_cannot_save(shop):
+    token, run = shop.acting()
+    order = shop.orders()[0]
+
+    def slow(q):                                               # paused so long that another worker took over
+        clock.travel(3600)
+        shop.p.runs.recover()
+        assert shop.p.runs.claim("urban-nest", run["id"])["epoch"] == 2
+        return {"yes": True, "plan": q["plan"]}
+    with pytest.raises(LeaseLost):
+        shop.p.gate.call(token, RETURN, all_items(order), slow)
+    assert shop.refunds() == [] and shop.order(order["order_id"])["status"] == "delivered"
 
 
 # ---------------------------------------------------------------- approvals
