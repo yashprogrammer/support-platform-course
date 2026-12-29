@@ -1,5 +1,6 @@
-"""The HTTP API: sign-in and ownership."""
+"""The HTTP API: sign-in, ownership, confirmation, approvals."""
 import jwt
+import pytest
 from fastapi.testclient import TestClient
 
 from support_platform.app.api import create_app
@@ -30,15 +31,55 @@ def test_no_token_no_entry(api):
     assert api.get("/v1/orders", headers={"Authorization": f"Bearer {unsigned}"}).status_code == 401
 
 
+def test_a_full_refund_over_http(api):
+    order = api.shop.orders()[0]["order_id"]
+    r = send(api, f"I want to return order {order}").json()
+    run = api.get(f"/v1/runs/{r['run_id']}", headers=head(api)).json()
+    assert run["status"] == "waiting_confirmation" and run["question"]["facts"]["refund"] == "$46.00"
+    assert api.post(f"/v1/runs/{r['run_id']}/confirm", json={"yes": True}, headers=head(api)).status_code == 202
+    assert api.post(f"/v1/runs/{r['run_id']}/confirm", json={"yes": True}, headers=head(api)).status_code == 409
+    api.shop.worker.drain()
+    body = api.get(f"/v1/runs/{r['run_id']}/events", headers=head(api)).text
+    assert "event: step" in body and "All done" in body.split("event: end")[1]
+    chat = api.get(f"/v1/conversations/{r['conversation_id']}", headers=head(api)).json()
+    assert [m["role"] for m in chat["messages"]] == ["customer", "assistant", "customer", "assistant"]
+
+
+@pytest.mark.parametrize("words,done", [("yes please", True), ("Yes!", True), ("ok, go ahead", True),
+                                        ("no", False), ("yes but only the lamp", False), ("please", False), ("ok thanks", True), ("wait, how much is it?", False)])
+def test_typing_an_answer(api, words, done):
+    order = api.shop.orders()[0]["order_id"]
+    r = send(api, f"I want to return order {order}").json()
+    send(api, words, conversation_id=r["conversation_id"])
+    assert (api.shop.order(order)["status"] == "return requested") == done
+
+
 def test_nobody_sees_another_customers_things(api):
     """Somebody else's chat answers like a chat that does not exist."""
     r = send(api, f"I want to return order {api.shop.orders()[0]['order_id']}").json()
     for other in (head(api, FATIMA), head(api, CHEN, "everyday-store")):
         assert api.get(f"/v1/runs/{r['run_id']}", headers=other).status_code == 404
         assert api.get(f"/v1/runs/{r['run_id']}/events", headers=other).status_code == 404
+        assert api.post(f"/v1/runs/{r['run_id']}/confirm", json={"yes": True}, headers=other).status_code == 404
         assert api.get(f"/v1/conversations/{r['conversation_id']}", headers=other).status_code == 404
         assert send(api, "hello", other, conversation_id=r["conversation_id"]).status_code == 404
         assert api.get("/v1/conversations", headers=other).json() == []
+
+
+def test_staff_pages(api):
+    order = api.shop.orders()[2]["order_id"]
+    r = send(api, f"I want to return order {order}").json()
+    send(api, "yes", conversation_id=r["conversation_id"])
+    amy, sam = head(api, "amy", role="approver"), head(api, "amy", "everyday-store", "approver")
+    assert api.get("/v1/approvals", headers=head(api)).status_code == 403
+    assert api.get("/v1/approvals", headers=sam).json() == []
+    [a] = api.get("/v1/approvals", headers=amy).json()
+    assert a["facts"]["refund"] == "$1,635.75"
+    assert api.post(f"/v1/approvals/{a['id']}", json={"approve": True}, headers=head(api)).status_code == 403
+    assert api.post(f"/v1/approvals/{a['id']}", json={"approve": True}, headers=sam).status_code == 409
+    assert api.post(f"/v1/approvals/{a['id']}", json={"approve": True}, headers=amy).status_code == 200
+    api.shop.worker.drain()
+    assert api.shop.order(order)["status"] == "return requested"
 
 
 def test_only_an_admin_has_the_kill_switch(api):
@@ -60,8 +101,10 @@ def test_rate_limit(make_shop):
 def test_pages_health_and_limits(api):
     assert "Your orders" in api.get("/").text
     assert "AI agents" in api.get("/admin").text
+    assert "Refund approvals" in api.get("/approvals").text
     assert api.get("/healthz").json()["ok"] and api.get("/readyz").json()["ok"]
     assert send(api, "x" * 4001).status_code == 422
+    assert api.get("/healthz").headers["x-frame-options"] == "DENY"
 
 
 def test_production_refuses_laptop_settings():
@@ -78,7 +121,7 @@ def test_the_same_message_sent_twice_is_one_run(api):
 
 def test_every_page_carries_its_style_and_the_logo_and_font_are_served(shop):
     with TestClient(create_app(shop.p)) as api:
-        for path in ("/", "/admin"):
+        for path in ("/", "/approvals", "/admin"):
             page = api.get(path).text
             assert "--ai:" in page and 'id="i-logo"' in page and 'href="/logo.svg"' in page
             assert "<!--theme-->" not in page and "<!--icons-->" not in page

@@ -54,6 +54,10 @@ class Shop:
         self.p.engine.work(tenant, run["id"])
         return self.p.runs.get(tenant, run["id"])
 
+    def answer(self, run, yes=True, text=""):
+        self.p.runs.answer(self.p.runs.get(run["tenant"], run["id"]), yes, text)
+        self.p.engine.work(run["tenant"], run["id"])
+        return self.p.runs.get(run["tenant"], run["id"])
 
     def conversation(self, run):
         return self.p.runs.conversation(run["tenant"], run["user_id"], run["conversation_id"])
@@ -67,6 +71,9 @@ class Shop:
     def refunds(self, tenant=URBAN):
         return self.table.query(f"T#{tenant}", "REFUND#")
 
+    def approvals(self, tenant=URBAN):
+        return self.table.query(f"T#{tenant}", "APPROVAL#")
+
 
     def acting(self, agent="refund_agent", tenant=URBAN, user_id=DEMO_CUSTOMER, text="test"):
         """A signed handoff for calling the tool gate without any model."""
@@ -74,8 +81,8 @@ class Shop:
         return self.p.identity.sign_handoff(Handoff(
             tenant, user_id, agent, run["id"], run["conversation_id"])), run
 
-    def call(self, token, tool, **args):
-        return self.p.gate.call(token, tool, args)
+    def call(self, token, tool, yes=True, **args):
+        return self.p.gate.call(token, tool, args, confirm=lambda q: {"yes": yes, "plan": q["plan"]})
 
     staff = staticmethod(lambda name="amy", role="approver", tenant=URBAN: Principal(tenant, name, role))
 

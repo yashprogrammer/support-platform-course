@@ -69,6 +69,8 @@ class FakeSupportModel(BaseChatModel):
         low = said.lower()
         if results:
             return _friendly(results[-1][1])
+        if re.search(r"\b(human|real person|talk to a person)\b", low):
+            return "transfer_to_human", {"reason": "the customer asked for a person"}
         if re.search(MONEY_BACK, low) and (re.search(ORDER, said) or re.search(r"\bmy\b|\bi\b", low)):
             return "ask_refund_agent", {"request": said}
         if re.search(GENERAL, low):
@@ -86,6 +88,9 @@ class FakeSupportModel(BaseChatModel):
 
     def _refund(self, said, results):
         done = dict(results)
+        if results and results[-1][1].startswith("NEEDS APPROVAL"):
+            pid = re.search(r"proposal_id=(\w+)", results[-1][1]).group(1)
+            return "request_refund_approval", {"proposal_id": pid}
         if results and re.match(r"DONE|DENIED|NOT |UNAVAILABLE", results[-1][1]):
             return results[-1][1]
         if "track_parcel" not in done and re.search(PARCEL, said.lower()):
@@ -139,9 +144,14 @@ def _first_article(text: str) -> str:
 
 
 def _friendly(report: str) -> str:
+    if report.startswith("DONE: a person has been asked"):
+        return "This needs a quick check by a person. I have asked them to approve it, and you will hear back in this chat."
+    if report.startswith("HANDED OVER"):
+        return "I have asked a person to take over. They will write to you in this chat."
     for start, say in (("DONE: ", "All done. "), ("DENIED: ", "I am sorry, I cannot do that. "),
                        ("NOT POSSIBLE: ", "I am sorry, that is not possible. "),
-                       ("UNAVAILABLE: ", "I am sorry, this is not available at the moment. ")):
+                       ("NOT DONE: ", "Okay, I have not changed anything. "),
+                       ("UNAVAILABLE: ", "I am sorry, one of our systems is down. A person will take over from here. ")):
         if report.startswith(start):
             rest = report.removeprefix(start).split(" Do not")[0].split(" do not")[0]
             return say + ("" if start in ("NOT DONE: ", "UNAVAILABLE: ", "NEEDS A PERSON: ") else rest)

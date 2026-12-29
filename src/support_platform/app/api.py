@@ -4,8 +4,14 @@
     GET  /v1/runs/{id}                its state and the steps so far
     GET  /v1/runs/{id}/events         the same as a live stream (server-sent events)
     GET  /v1/me                       who is signed in
+    POST /v1/runs/{id}/confirm        answer "shall I go ahead?"
     GET  /v1/conversations[/{id}]     your chats
+    POST /v1/conversations/{id}/person | assistant    who should answer in this chat
     GET  /v1/orders, /v1/gift-cards   your orders, your gift card balance
+    GET  /v1/approvals                requests waiting for a person    (staff)
+    POST /v1/approvals/{id}           approve or reject                (staff)
+    GET  /v1/tickets[/{id}]           chats that need a person         (staff)
+    POST /v1/tickets/{id}/reply | close                                (staff)
     GET  /v1/agents, POST /v1/agents/{name}    switch an agent on or off in your shop (admin)
     GET  /v1/people, POST /v1/people[/{id}]    logins of your shop     (admin)
 
@@ -22,6 +28,7 @@ import asyncio
 import json
 import logging
 import pathlib
+import re
 import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -42,6 +49,9 @@ from ..shop.shop import NotPossible, cents, usd
 from .platform import Platform, build
 
 WEB = pathlib.Path(__file__).with_name("web")
+# Only a plain yes counts. "Yes, but only the lamp" is a new request, not a yes.
+_AGREE = r"(yes|yep|yeah|ok|okay|sure|go ahead|please|please do|do it|confirm|confirmed|thanks|thank you|that is right)"
+YES = re.compile(rf"\W*(?!(please|thanks|thank you)\W*$){_AGREE}(\W+{_AGREE})*\W*", re.I)
 
 
 def prepare(app: FastAPI, p: Platform) -> None:
@@ -65,6 +75,7 @@ def create_app(platform: Platform | None = None) -> FastAPI:
         response = await call_next(request)
         response.headers["x-request-id"] = rid
         response.headers["x-content-type-options"] = "nosniff"
+        response.headers["x-frame-options"] = "DENY"         # nobody can frame the approve button
         return response
 
     @app.exception_handler(NotAllowed)
@@ -110,8 +121,21 @@ class ChatIn(BaseModel):
     send_id: str | None = Field(None, min_length=8, max_length=64)     # the page's own number for this message
 
 
+class ConfirmIn(BaseModel):
+    yes: bool
+
+
+class DecisionIn(BaseModel):
+    approve: bool
+    reason: str = Field("", max_length=500)
+
+
 class SwitchIn(BaseModel):
     enabled: bool
+
+
+class ReplyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class NewPersonIn(BaseModel):
@@ -137,6 +161,14 @@ def routes(app: FastAPI) -> None:
             conversation = p.runs.conversation(who.tenant, who.user_id, body.conversation_id)
             if not conversation:
                 raise HTTPException(404, "No such conversation")
+            open_run = p.runs.active(conversation)
+            if open_run and open_run["status"] == "waiting_confirmation":
+                # Typing is an answer too: a clear yes, or anything else as "no, because …".
+                p.runs.answer(open_run, bool(YES.fullmatch(body.message)), body.message)
+                p.engine.work(who.tenant, open_run["id"])
+                return {"run_id": open_run["id"], "conversation_id": conversation["id"]}
+            if not open_run and p.helpdesk.write(conversation, body.message, body.send_id):
+                return {"run_id": None, "conversation_id": conversation["id"]}      # a person answers this chat
         run = p.runs.start(who.tenant, who.user_id, body.message, conversation, body.send_id)
         p.engine.work(who.tenant, run["id"])               # the customer waits here
         return {"run_id": run["id"], "conversation_id": run["conversation_id"]}
@@ -180,6 +212,12 @@ def routes(app: FastAPI) -> None:
                 await asyncio.sleep(0.2)
         return StreamingResponse(stream(), media_type="text/event-stream")
 
+    @app.post("/v1/runs/{run_id}/confirm", status_code=202)
+    def confirm(run_id: str, body: ConfirmIn, who: Who, p: P):
+        p.runs.answer(my_run(p, who, run_id), body.yes)
+        p.engine.work(who.tenant, run_id)
+        return {"ok": True}
+
     @app.get("/v1/me")
     def me(who: Who):
         return {"user": who.user_id, "role": who.role, "shop": TENANTS[who.tenant].name if who.tenant in TENANTS else "All companies"}
@@ -199,6 +237,7 @@ def routes(app: FastAPI) -> None:
         c = my_chat(p, who, conversation_id)
         run = p.runs.active(c)
         return {"id": c["id"], "title": c["title"], "run": view(run) if run else None,
+                "person": p.helpdesk.ticket(who.tenant, conversation_id) is not None,
                 "messages": [
             {k: m.get(k) for k in ("role", "text", "at", "sources", "by", "offer_person")}
             for m in p.storage.table.query(keys.conversation(who.tenant, conversation_id), "MSG#")]}
@@ -209,6 +248,19 @@ def routes(app: FastAPI) -> None:
             raise HTTPException(404, "No such conversation")
         return c
 
+    @app.post("/v1/conversations/{conversation_id}/person")
+    def ask_for_a_person(conversation_id: str, who: Who, p: P):
+        c = my_chat(p, who, conversation_id)
+        if p.runs.active(c):
+            raise Busy(conversation_id)
+        p.helpdesk.ask(c)
+        return {"person": True}
+
+    @app.post("/v1/conversations/{conversation_id}/assistant")
+    def back_to_the_assistant(conversation_id: str, who: Who, p: P):
+        p.helpdesk.back_to_assistant(my_chat(p, who, conversation_id))
+        return {"person": False}
+
     @app.get("/v1/orders")
     def orders(who: Who, p: P):
         user = p.storage.table.get(keys.shop(who.tenant), f"USER#{who.user_id}")
@@ -216,6 +268,35 @@ def routes(app: FastAPI) -> None:
         return [{"id": o["order_id"], "status": o["status"], "items": [i["name"] for i in o["items"]],
                  "total": usd(sum(cents(i["price"]) for i in o["items"])), "delivered_at": o.get("delivered_at")}
                 for o in sorted(found, key=lambda o: -o["placed_at"])]
+
+    # ------------------------------------------------------------ staff
+    @app.get("/v1/approvals")
+    def approvals(who: Who, p: P):
+        """Facts from the system. The agent's own words are left out on purpose."""
+        shown = ("id", "requested_by", "summary", "facts", "cents", "at", "deadline", "level", "status")
+        return [{k: a[k] for k in shown} for a in p.approvals.waiting(who)]
+
+    @app.post("/v1/approvals/{approval_id}")
+    def decide(approval_id: str, body: DecisionIn, who: Who, p: P):
+        return {"status": p.approvals.decide(who, approval_id, body.approve, body.reason)["status"]}
+
+    @app.get("/v1/tickets")
+    def tickets(who: Who, p: P):
+        return p.helpdesk.open_tickets(who)
+
+    @app.get("/v1/tickets/{conversation_id}")
+    def read_ticket(conversation_id: str, who: Who, p: P):
+        return p.helpdesk.read(who, conversation_id)
+
+    @app.post("/v1/tickets/{conversation_id}/reply")
+    def reply_ticket(conversation_id: str, body: ReplyIn, who: Who, p: P):
+        p.helpdesk.reply(who, conversation_id, body.text)
+        return {"ok": True}
+
+    @app.post("/v1/tickets/{conversation_id}/close")
+    def close_ticket(conversation_id: str, who: Who, p: P):
+        p.helpdesk.close(who, conversation_id)
+        return {"ok": True}
 
     # ------------------------------------------------------------ admin
     @app.get("/v1/people")
@@ -290,6 +371,10 @@ def routes(app: FastAPI) -> None:
     @app.get("/", response_class=HTMLResponse)
     def chat_page():
         return page("chat")
+
+    @app.get("/approvals", response_class=HTMLResponse)
+    def approvals_page():
+        return page("approvals")
 
     @app.get("/admin", response_class=HTMLResponse)
     def admin_page():

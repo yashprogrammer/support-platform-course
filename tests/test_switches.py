@@ -14,10 +14,9 @@ def test_a_shop_admin_stops_the_agent_only_in_their_own_shop(shop):
         r = api.post("/v1/agents/refund_agent", json={"enabled": False}, headers={"Authorization": f"Bearer {token}"})
         assert r.json() == {"agent": "refund_agent", "enabled": False}
     assert is_off(shop.table, URBAN, "refund_agent") and not is_off(shop.table, EVERYDAY, "refund_agent")
-    for tenant, refunds in ((URBAN, 0), (EVERYDAY, 1)):
+    for tenant, asked in ((URBAN, "done"), (EVERYDAY, "waiting_confirmation")):
         order = next(o for o in shop.orders(tenant) if o["status"] == "delivered")
-        shop.ask(f"I want to return order {order['order_id']}", tenant=tenant)
-        assert len(shop.refunds(tenant)) == refunds
+        assert shop.ask(f"I want to return order {order['order_id']}", tenant=tenant)["status"] == asked
 
 
 def test_an_agent_that_is_off_does_nothing(shop):
@@ -27,6 +26,7 @@ def test_an_agent_that_is_off_does_nothing(shop):
     turn(shop.table, URBAN, "supervisor", on=False)                     # the whole assistant
     r = shop.ask("hello")
     assert "Hello" not in r["reply"]
+    assert r["outcome"] == "person" and shop.table.query(f"T#{URBAN}", "TICKET#")
     turn(shop.table, URBAN, "supervisor", on=True)
     turn(shop.table, URBAN, "order_agent", on=True)
     assert "delivered" in shop.ask(f"Show me order {order}")["reply"]

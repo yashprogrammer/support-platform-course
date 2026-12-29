@@ -42,6 +42,13 @@ def test_query_by_prefix_in_order(storage):
     assert [i["sk"] for i in t.query("a", "X#", 2, newest_first=True)] == ["X#3", "X#2"]
 
 
+def test_due_items(storage):
+    t = storage.table
+    t.write(Put({"pk": "a", "sk": "1", "gpk": "wait", "gsk": clock.stamp(10)}),
+            Put({"pk": "a", "sk": "2", "gpk": "wait", "gsk": clock.stamp(20)}), Put({"pk": "a", "sk": "3"}))
+    assert [i["sk"] for i in t.due("wait", clock.stamp(15))] == ["1"]
+
+
 def test_parallel_writers_do_not_lose_updates(tmp_path):
     t = open_storage(Settings(sqlite_path=str(tmp_path / "x.sqlite"))).table
     t.write(Put({"pk": "a", "sk": "1", "n": 0}))

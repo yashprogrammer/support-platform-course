@@ -1,8 +1,9 @@
 """The shop's rules for changing an order. Pure functions: data in, plan out.
 
 `plan()` works out exactly what an action would do, without saving anything.
-The same plan is checked by policy and then saved. Amounts always come from the
-order, never from the model.
+The same plan is shown to the customer, checked by policy and then saved, so
+what they agreed to is what happens. Amounts always come from the order, never
+from the model.
 
 The rules follow the τ²-bench retail tools (MIT, © 2025 Sierra Research), with
 three of their bugs fixed: changing several items at once gave them all the

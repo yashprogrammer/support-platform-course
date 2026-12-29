@@ -7,7 +7,7 @@ from support_platform.agents.agents import shop_tools
 
 
 class Gate:
-    def call(self, token, tool, args):
+    def call(self, token, tool, args, confirm):
         self.got = (token, tool, args)
         return "ok"
 

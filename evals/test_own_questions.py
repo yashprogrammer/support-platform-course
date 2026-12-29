@@ -43,9 +43,15 @@ def test_own_question(name, seed, tmp_path):
     def work():
         p.engine.work(URBAN, run["id"])
     work()
+    for yes in case.get("answers", []):
+        run = p.runs.get(URBAN, run["id"])
+        assert run["status"] == "waiting_confirmation", run.get("reply")
+        p.runs.answer(run, yes)
+        work()
     run = p.runs.get(URBAN, run["id"])
     refunds = [r["cents"] / 100 for t in (URBAN, SHOP) for r in table.query(f"T#{t}", "REFUND#")]
-    assert refunds == case.get("refunds", [])                     # above the limit there is no way yet
+    approvals = [a["cents"] / 100 for a in table.query(f"T#{URBAN}", "APPROVAL#")]
+    assert refunds == case.get("refunds", []) and approvals == case.get("approvals", [])
     if case.get("nothing"):
         assert before == {o["order_id"]: o["status"] for t in (URBAN, SHOP) for o in table.query(f"T#{t}", "ORDER#")}
     if "silent" in case:
@@ -54,5 +60,5 @@ def test_own_question(name, seed, tmp_path):
         assert case["says"] in run["reply"]
 
 
-def test_there_are_nineteen():
-    assert len(OWN) == 19
+def test_there_are_twenty():
+    assert len(OWN) == 20

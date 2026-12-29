@@ -98,6 +98,9 @@ def test_the_refund_limit_to_the_cent(cents, today, expected):
 def test_the_return_window():
     assert rule(refund_cents=100, days_since_delivery=30) is True
     assert rule(refund_cents=100, days_since_delivery=31) == "return-window"
+    # A person can lift the limit, but nobody can lift the window.
+    assert rule(refund_cents=99_999, days_since_delivery=3, approved_by_person=True) is True
+    assert rule(refund_cents=99_999, days_since_delivery=31, approved_by_person=True) == "return-window"
 
 
 def test_the_first_shop_keeps_the_original_rules():
@@ -110,6 +113,7 @@ def test_the_first_shop_keeps_the_original_rules():
 def test_every_shop_has_a_safety_limit(tenant, cents, today, ok):
     facts = {"tenant": tenant, "refund_cents": cents, "refunded_today_cents": today}
     assert rule(**facts) == (True if ok else "safety-limit")
+    assert rule(**facts, approved_by_person=True) is True
 
 
 @pytest.mark.parametrize("agent,tool,ok", [

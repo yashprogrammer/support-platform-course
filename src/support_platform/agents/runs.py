@@ -7,7 +7,7 @@ from ..core.clock import now
 from ..core.journal import message
 from ..core.ports import Conflict, Put, Table
 
-OPEN = ("running",)
+OPEN = ("running", "waiting_confirmation")
 
 
 class Busy(Exception):
@@ -62,6 +62,19 @@ class Runs:
         return self.table.get(keys.run(tenant, run_id), "RUN")
 
 
+    def answer(self, run: dict, yes: bool, text: str = "") -> None:
+        """The customer replied to "shall I go ahead?". Continue the run."""
+        if run["status"] != "waiting_confirmation":
+            raise Busy("Nothing is waiting for an answer.")
+        run = {**run, "status": "running",
+               "answer": {"yes": yes, "text": text, "plan": run["question"]["plan"],
+                          "interrupt": run["question"]["interrupt"]}}
+        try:
+            self.table.write(Put(run), message(
+                run["tenant"], run["conversation_id"], "customer", text or ("Yes" if yes else "No")))
+        except Conflict as e:
+            raise Busy("Already answered.") from e
+
     # ------------------------------------------------------------ working
 
     def update(self, run: dict, *also: Put, **changes) -> dict:
@@ -76,3 +89,9 @@ class Runs:
                 continue
         raise Conflict(run["id"])
 
+
+def ticket(tenant: str, conversation_id: str, user_id: str, reason: str) -> Put:
+    """Work for a human agent. One open ticket per conversation."""
+    return Put({"pk": keys.shop(tenant), "sk": f"TICKET#{conversation_id}", "at": now(),
+                "conversation_id": conversation_id, "user_id": user_id, "reason": reason,
+                "state": "open", "waiting": True}, force=True)

@@ -18,6 +18,11 @@ permit(principal == Agent::"order_agent", action in Action::"ChangePending", res
 @id("refund-agent-sends-money-back")
 permit(principal == Agent::"refund_agent", action in Action::"SendMoneyBack", resource);
 
+@id("refund-agent-can-ask-a-person")
+permit(principal == Agent::"refund_agent", action == Action::"request_refund_approval", resource);
+
+@id("supervisor-can-hand-over")
+permit(principal == Agent::"supervisor", action in Action::"Supervise", resource);
 
 @id("only-the-owner")
 forbid(principal, action, resource)
@@ -29,11 +34,12 @@ when { context.agent_disabled };
 
 // A safety limit for every shop, also for a shop that sets no limit of its own.
 // One refund above $5,000, or more than $10,000 to one customer in 24 hours,
-// is refused.
+// needs a person.
 // The largest correct refund in the evaluation is $4,777.75
 // and the largest total is $8,276.23, so its answers stay valid.
 @id("safety-limit")
 forbid(principal, action, resource)
 when { context has refund_cents && context.refund_cents > 0 &&
        (context.refund_cents > 500000 ||
-        context.refund_cents + context.refunded_today_cents > 1000000) };
+        context.refund_cents + context.refunded_today_cents > 1000000) }
+unless { context.approved_by_person };

@@ -16,6 +16,8 @@ from ..knowledge.search import Search, build_search
 from ..security.gate import PolicyGate
 from ..security.identity import Identity, build_identity
 from ..security.people import People, build_people
+from ..shop.approvals import Approvals
+from ..shop.helpdesk import Helpdesk
 
 
 @dataclass
@@ -28,6 +30,8 @@ class Platform:
     models: Models
     gate: ToolGate
     runs: Runs
+    approvals: Approvals
+    helpdesk: Helpdesk
     people: People
     team: Team
     engine: Engine
@@ -48,5 +52,6 @@ def build(cfg: Settings | None = None, *, model_factory=None) -> Platform:
     runs = Runs(table)
     team = Team(gate, models, identity, table, storage.checkpointer)
     return Platform(
-        cfg, storage, identity, policy, search, models, gate, runs, build_people(cfg, table), team,
+        cfg, storage, identity, policy, search, models, gate, runs, Approvals(table, gate),
+        Helpdesk(table), build_people(cfg, table), team,
         Engine(table, runs, team, search, identity))

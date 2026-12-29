@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 
 import jwt
 
-ROLES = ("customer", "admin")
+ROLES = ("customer", "approver", "senior_approver", "admin")
 
 
 class NotAllowed(Exception):

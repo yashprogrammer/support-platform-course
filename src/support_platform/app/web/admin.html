@@ -31,7 +31,7 @@ form{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin-top:16px}
       <select id="user" aria-label="Signed in as"><option value="ada">Ada, admin</option></select>
     </div></header>
   <main class="sheet" id="app" hidden data-title="Admin" data-text="Sign in to switch agents on or off and manage logins.">
-    <h2>AI agents</h2><p>An agent that is off stops at once, in this shop only.</p>
+    <h2>AI agents</h2><p>An agent that is off stops at once, in this shop only. Its work goes to the support team.</p>
     <div id="agents"></div>
     <h2>People</h2><p>A blocked person is locked out at once, even if they are signed in.</p>
     <div class="wide"><table id="people"></table></div>
@@ -45,7 +45,7 @@ form{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin-top:16px}
 <script>
 let token = "", me = null;
 const row = (...cells) => { const tr = el("tr"); for (const c of cells) { const td = el("td"); td.append(c); tr.append(td); } return tr; };
-const ROLES = {admin: "Admin"};
+const ROLES = {approver: "Approver", senior_approver: "Senior approver", admin: "Admin"};
 const AGENTS = {supervisor: ["Supervisor", "Reads each message and picks the right agent. Off means the whole assistant is off."],
   order_agent: ["Order agent", "Orders, addresses, products and parcels"], refund_agent: ["Refund agent", "Returns, refunds, exchanges and cancellations"],
   knowledge_agent: ["Knowledge agent", "Questions answered from the help centre"]};

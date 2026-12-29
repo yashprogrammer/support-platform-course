@@ -71,6 +71,11 @@ class SqliteTable:
             (pk, prefix, prefix + "\U0010ffff", limit))
         return [json.loads(r[0]) for r in rows]
 
+    def due(self, gpk, upto, limit=100):
+        rows = self.db.conn.execute(
+            "SELECT body FROM items WHERE gpk=? AND gsk<=? ORDER BY gsk LIMIT ?",
+            (gpk, upto, limit))
+        return [json.loads(r[0]) for r in rows]
 
     def write(self, *ops):
         with self.db.transaction() as c:

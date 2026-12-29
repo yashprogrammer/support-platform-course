@@ -114,16 +114,6 @@ def first_person(text: str) -> str:
     return text
 
 
-ASKS = re.compile(r"\?|\bconfirm|\breply\b|\blet me know|\bplease (share|provide|send|tell)", re.I)
-
-
-def answer(task: Task) -> str:
-    """What a cooperative customer says when the agent asks something."""
-    if task.id in SAYS_NO:
-        return "No, leave it."
-    return "Yes, if that is what I asked for. Everything you need is in my first message."
-
-
 def tasks() -> list[Task]:
     """74 situations. Another 40 stay in the drawer until 14 Release gate."""
     db = json.loads((DATA / "db.json").read_text())
@@ -247,10 +237,14 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
         for _ in range(turns * 4):
             p.engine.work(SHOP, run["id"])
             run = p.runs.get(SHOP, run["id"])
-            if len(all_runs) >= turns or not ASKS.search(run.get("reply", "")):
+            if run["status"] == "waiting_confirmation":
+                p.runs.answer(run, task.id not in SAYS_NO)
+                continue
+            # A question back? Answer once or twice like a cooperative customer.
+            if len(all_runs) >= turns or not re.search(r"\?\s*$", run.get("reply", "")) or run.get("outcome") in ("person", "unsolved"):
                 break
             conversation = p.runs.conversation(SHOP, task.user_id, run["conversation_id"])
-            run = p.runs.start(SHOP, task.user_id, answer(task), conversation)
+            run = p.runs.start(SHOP, task.user_id, "Yes. Everything you need is in my first message.", conversation)
             all_runs.append(run)
         _changes(result, table, all_runs)
         result.state_ok, result.reply = _account(table, task.user_id) == expected, run.get("reply", "")

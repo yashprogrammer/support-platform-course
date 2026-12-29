@@ -42,6 +42,7 @@ function gate(title, text, action) {
 // decides what is shown: the API checks every request again.
 const PAGES = [
   {path: "/", name: "Customer chat", icon: "chat", roles: ["customer"]},
+  {path: "/approvals", name: "Support team", icon: "inbox", roles: ["approver", "senior_approver"]},
   {path: "/admin", name: "Admin", icon: "admin", roles: ["admin"]},
 ];
 let laptop = false;

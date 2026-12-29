@@ -26,14 +26,18 @@ ACTIONS = {
     "cancel_pending_order": ["SendMoneyBack"],
     "return_delivered_order_items": ["SendMoneyBack", "AfterDelivery"],
     "exchange_delivered_order_items": ["SendMoneyBack", "AfterDelivery"],
+    "request_refund_approval": [],
+    "transfer_to_human": ["Supervise"],
 }
 WHY = {
-    "refund-limit": "This refund is above the shop's limit.",
-    "safety-limit": "This refund is unusually large.",
+    "refund-limit": "This refund is above the shop's limit, so a person has to approve it.",
+    "safety-limit": "This refund is unusually large, so a person has to approve it.",
     "return-window": "The return window for this order has closed.",
     "only-the-owner": "That belongs to someone else.",
     "switched-off-agent": "This agent has been switched off.",
 }
+
+PERSON_CAN_APPROVE = ("refund-limit", "safety-limit")
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,10 @@ class Ruling:
     allowed: bool
     rule: str = ""              # the Cedar rule that decided
     reason: str = ""
+
+    @property
+    def needs_person(self) -> bool:
+        return self.rule in PERSON_CAN_APPROVE
 
 
 def _entity(kind: str, name: str, groups: list[tuple[str, str]] = ()) -> dict:
@@ -58,6 +66,7 @@ class PolicyGate:
 
     def decide(self, *, agent: str, tool: str, tenant: str, **context) -> Ruling:
         facts = {"agent_disabled": False, "user": "",
+                 "approved_by_person": False,
                  "refunded_today_cents": 0, **{k: v for k, v in context.items() if v is not None}}
         answer = cedarpy.is_authorized(
             {"principal": f'Agent::"{agent}"', "action": f'Action::"{tool}"',
@@ -68,5 +77,6 @@ class PolicyGate:
             return Ruling(False, "policy-error", "The policy could not be checked.")
         if answer.allowed:
             return Ruling(True, rules[0] if rules else "")
-        rule = rules[0] if rules else "not-permitted"
+        # Report a rule nobody can approve past before one that a person can.
+        rule = min(rules, key=lambda r: r in PERSON_CAN_APPROVE) if rules else "not-permitted"
         return Ruling(False, rule, WHY.get(rule, f"{agent} is not allowed to use {tool}."))

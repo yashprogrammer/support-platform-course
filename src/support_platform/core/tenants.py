@@ -12,6 +12,7 @@ from .config import ROOT
 class Tenant:
     id: str
     name: str
+    approval_hours: int = 24          # then the request goes to a second approver
 
     @property
     def folder(self):

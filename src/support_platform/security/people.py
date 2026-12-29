@@ -19,7 +19,7 @@ from ..shop.seed import STAFF
 from ..shop.shop import NotPossible
 from .identity import NotAllowed, Principal
 
-STAFF_ROLES = ("admin",)
+STAFF_ROLES = ("approver", "senior_approver", "admin")
 DEMO_CUSTOMERS = {"chen": "chen_silva_7485", "fatima": "fatima_anderson_7445", "isabella": "isabella_brown_3584"}
 
 

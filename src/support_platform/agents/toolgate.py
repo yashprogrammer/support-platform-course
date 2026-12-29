@@ -1,7 +1,8 @@
 """The only door to a tool. Agents hold a signed handoff and nothing else.
 
 A read:   identity → off switch → policy → owner
-A change: identity → off switch → plan from facts → policy → save
+A change: identity → off switch → plan from facts → policy
+          → the customer's yes → save
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import ast
 import json
 import logging
 import operator
+from collections.abc import Callable
 
 from ..core import keys
 from ..core.clock import DAY, now
@@ -19,7 +21,7 @@ from ..knowledge.search import Search
 from ..security.gate import ACTIONS, PolicyGate, Ruling
 from ..security.identity import Handoff, Identity, NotAllowed
 from ..security.switches import is_off
-from ..shop.shop import WRITES, NotPossible, Plan, plan
+from ..shop.shop import WRITES, NotPossible, Plan, plan, usd
 
 log = logging.getLogger(__name__)
 LABELS = {
@@ -27,7 +29,20 @@ LABELS = {
     "get_order_details": "Looking up your order", "get_product_details": "Checking the product",
     "find_products": "Looking for products", "track_parcel": "Asking the courier",
     "calculate": "Working out the total",
+    "request_refund_approval": "Asking a person to approve",
+    "transfer_to_human": "Handing over to a person",
 }
+
+
+class NeedsPerson(NotPossible):
+    """Allowed only with a person's approval."""
+
+
+class ServiceDown(Exception):
+    """A system we depend on is not answering."""
+
+
+Confirm = Callable[[dict], dict]          # shows the plan, returns {"yes": bool, "text": str}
 
 
 class ToolGate:
@@ -36,7 +51,7 @@ class ToolGate:
         self.search, self.courier = search, courier
 
     # ------------------------------------------------------------ the door
-    def call(self, token: str, tool: str, args: dict) -> str:
+    def call(self, token: str, tool: str, args: dict, confirm: Confirm) -> str:
         """Run one tool for one agent. Always returns text the agent can read;
         only a faked identity raises."""
         who = self.identity.open_handoff(token)
@@ -48,9 +63,19 @@ class ToolGate:
             ruling = self._allowed(who, tool)
             if not ruling.allowed:
                 return self._refuse(who, tool, args, ruling)
-            result = self._change(who, tool, args) if tool in WRITES else self._read(who, tool, args)
+            if tool in WRITES:
+                result = self._change(who, tool, args, confirm)
+            elif tool == "request_refund_approval":
+                result = self._ask_person(who, args["proposal_id"], confirm)
+            elif tool == "transfer_to_human":
+                result = self._transfer(who, args["reason"])
+            else:
+                result = self._read(who, tool, args)
         except NotPossible as e:
             result = f"NOT POSSIBLE: {e}"
+        except ServiceDown as e:
+            self._event(who, "handoff", f"{e} is not answering", reason="service_down")
+            result = "UNAVAILABLE: this system is down. Do not try again. A person will follow up."
         self._event(who, "tool_result", tool, tool=tool, args=args, agent=who.agent, result=result)
         return result
 
@@ -74,7 +99,11 @@ class ToolGate:
 
     # ------------------------------------------------------------ reading
     def _get(self, who: Handoff, sk: str) -> dict | None:
-        return self.table.get(keys.shop(who.tenant), sk)
+        try:
+            return self.table.get(keys.shop(who.tenant), sk)
+        except Exception as e:  # noqa: BLE001 - any storage error means "not answering"
+            log.exception("shop data unavailable")
+            raise ServiceDown("The order system") from e
 
 
     def _order(self, who: Handoff, tool: str, order_id: str) -> dict:
@@ -128,14 +157,29 @@ class ToolGate:
         return text
 
 
+    # ------------------------------------------------------------ the supervisor's own tools
+
+    def _transfer(self, who: Handoff, reason: str) -> str:
+        from .runs import ticket
+        self.table.write(ticket(who.tenant, who.conversation_id, who.user_id, reason),
+                         event(who.tenant, who.run_id, "handoff", "Handing over to a person", reason=reason))
+        return "HANDED OVER: a person will take over."
+
     # ------------------------------------------------------------ changing
-    def _change(self, who: Handoff, tool: str, args: dict) -> str:
+    def _change(self, who: Handoff, tool: str, args: dict, confirm: Confirm) -> str:
         p, order = self._plan(who, tool, args)
         ruling = self._allowed(who, tool, **self._facts(who, order, p))
+        if ruling.needs_person:
+            return self._propose(who, tool, args, p, ruling.reason)
         if not ruling.allowed:
             return self._refuse(who, tool, args, ruling)
-        return self.commit(tool, args, tenant=who.tenant, user_id=who.user_id, agent=who.agent,
-                           chain=who.conversation_id)
+        if refusal := self._ask_customer(who, p, confirm):
+            return refusal
+        try:
+            return self.commit(tool, args, tenant=who.tenant, user_id=who.user_id, agent=who.agent,
+                               chain=who.conversation_id)
+        except NeedsPerson as e:                         # another refund got in first
+            return self._propose(who, tool, args, p, str(e))
 
     def _plan(self, who: Handoff, tool: str, args: dict) -> tuple[Plan, dict | None]:
         order = self._order(who, tool, args["order_id"]) if "order_id" in args else None
@@ -161,7 +205,23 @@ class ToolGate:
         return item, sum(r["cents"] for r in item["list"])
 
 
-    def commit(self, tool: str, args: dict, *, tenant: str, user_id: str, agent: str, chain: str) -> str:
+    def _ask_customer(self, who: Handoff, p: Plan, confirm: Confirm, note: str = "") -> str | None:
+        """Show the exact plan and wait for a yes. None means go ahead."""
+        token = keys.digest(p.summary, p.facts)
+        question = {"summary": p.summary + note, "facts": p.facts, "plan": token}
+        # It names the real card or address, so it stays in our table. See ask_by_number().
+        self.table.write(Put({"pk": keys.run(who.tenant, who.run_id), "sk": f"QUESTION#{token}", **question}, force=True))
+        answer = confirm(question)
+        if answer.get("plan") not in (None, token):
+            return "NOT DONE: the details changed while waiting. Look up the order and ask again."
+        if answer.get("yes"):
+            return None
+        self._event(who, "declined", "The customer did not agree")
+        said = f" They said: {answer['text']}" if answer.get("text") else ""
+        return f"NOT DONE: the customer did not agree.{said}"
+
+    def commit(self, tool: str, args: dict, *, tenant: str, user_id: str, agent: str, chain: str,
+               approval: dict | None = None) -> str:
         """Save the change. Works from fresh data every time: if anything moved
         since we read it, the database refuses, and we start again."""
         for _ in range(6):
@@ -172,9 +232,10 @@ class ToolGate:
             ruling = self.policy.decide(
                 agent=agent, tool=tool, tenant=tenant, user=user_id, agent_disabled=is_off(self.table, tenant, agent),
                 owner=order["user_id"] if order else user_id, refund_cents=p.refund_cents,
-                refunded_today_cents=refunded, days_since_delivery=_days_since_delivery(order))
+                refunded_today_cents=refunded, days_since_delivery=_days_since_delivery(order),
+                approved_by_person=approval is not None)
             if not ruling.allowed:
-                raise NotPossible(ruling.reason)
+                raise (NeedsPerson if ruling.needs_person else NotPossible)(ruling.reason)
             result = f"DONE: {p.summary}"
             ops = []
             if p.order:
@@ -183,25 +244,64 @@ class ToolGate:
                 ops.append(Put(p.user))
             refund = None
             if p.money:
-                refund = self._refund(tenant, user_id, chain, tool, p)
+                refund = self._refund(tenant, user_id, chain, tool, p, approval)
                 ops.append(Put(refund))
-                if p.refund_cents:
+                if p.refund_cents and not approval:
                     today["list"].append({"at": now(), "cents": p.refund_cents})
                     ops.append(Put(today))
+            if approval:
+                ops.append(Put({**approval, "status": "done"}))
             try:
                 self.table.write(*ops)
             except Conflict:
+                if approval:
+                    fresh = self.table.get(approval["pk"], approval["sk"])
+                    if fresh["status"] != "approved":
+                        return "DONE: already carried out."
+                    approval = fresh
                 continue
             return result
-        raise NotPossible("The order changed in the meantime. Please try again.")
+        raise ServiceDown("The order system")
 
-    def _refund(self, tenant: str, user_id: str, chain: str, tool: str, p: Plan) -> dict:
+    def _refund(self, tenant: str, user_id: str, chain: str, tool: str, p: Plan, approval: dict | None) -> dict:
         """The refund record. Until we have a worker, somebody pays it by hand."""
         refund_id, waiting = keys.new_id("rf"), any(not m["done"] for m in p.money)
         return {"pk": keys.shop(tenant), "sk": f"REFUND#{refund_id}", "id": refund_id,
                 "user_id": user_id, "conversation_id": chain, "tool": tool,
                 "order_id": (p.order or {}).get("order_id"), "cents": p.refund_cents,
+                "approved_by": (approval or {}).get("decided_by"),
                 "money": p.money, "status": "pending" if waiting else "paid", "at": now()}
+
+    # ------------------------------------------------------------ asking a person
+    def _propose(self, who: Handoff, tool: str, args: dict, p: Plan, reason: str) -> str:
+        """Remember exactly what was refused. The agent gets only its number,
+        so it cannot change the amount on the way to the approver."""
+        proposal = "pr_" + keys.digest(who.run_id, tool, args)
+        self.table.write(Put({"pk": keys.run(who.tenant, who.run_id), "sk": f"PROPOSAL#{proposal}",
+                              "tool": tool, "args": args, "why": reason}, force=True))
+        self._event(who, "denied", reason, tool=tool, rule="needs-person")
+        return f"NEEDS APPROVAL: {reason} To ask for it, call request_refund_approval with proposal_id={proposal}."
+
+    def _ask_person(self, who: Handoff, proposal_id: str, confirm: Confirm) -> str:
+        from ..shop.approvals import request_ops
+        pk = keys.run(who.tenant, who.run_id)
+        proposal = self.table.get(pk, f"PROPOSAL#{proposal_id}")
+        if not proposal:
+            raise NotPossible("There is no such proposal in this conversation.")
+        approval_id = "ap_" + keys.digest(who.tenant, who.run_id, proposal_id)
+        done = "DONE: a person has been asked to approve it. The customer will hear back in this chat."
+        if self.table.get(keys.shop(who.tenant), f"APPROVAL#{approval_id}"):
+            return done
+        p, order = self._plan(who, proposal["tool"], proposal["args"])
+        if refusal := self._ask_customer(who, p, confirm, " A person has to approve this first."):
+            return refusal
+        facts = {**p.facts, "delivered": _days_text(order),
+                 "refunded_in_last_24h": usd(self._refunded_today(who.tenant, who.user_id)[1]),
+                 "why_a_person": proposal["why"]}
+        self.table.write(
+            *request_ops(approval_id, who, proposal["tool"], proposal["args"], p, facts))
+        self._event(who, "approval", "Sent to a person for approval", approval_id=approval_id)
+        return done
 
 
 # ---------------------------------------------------------------- small helpers
@@ -212,6 +312,11 @@ def _shown(item: dict) -> str:
 
 def _days_since_delivery(order: dict | None) -> int | None:
     return int((now() - order["delivered_at"]) // DAY) if order and "delivered_at" in order else None
+
+
+def _days_text(order: dict | None) -> str:
+    days = _days_since_delivery(order)
+    return "not delivered" if days is None else f"{days} days ago"
 
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,

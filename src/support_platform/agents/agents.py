@@ -1,7 +1,7 @@
 """The four agents.
 
     supervisor ─┬─ order_agent       looks up and changes pending orders
-                ├─ refund_agent      cancels, returns, exchanges
+                ├─ refund_agent      cancels, returns, exchanges, asks for approval
                 └─ knowledge_agent   answers from the help centre
 
 An agent is a prompt plus a short list of tools. It holds a signed handoff
@@ -20,6 +20,7 @@ from langchain.agents.middleware import (
     dynamic_prompt,
 )
 from langchain.tools import ToolRuntime, tool
+from langgraph.types import interrupt
 
 from ..ai.models import Models
 from ..core.journal import event
@@ -34,13 +35,14 @@ from .toolgate import ToolGate
 class Acting:
     """Passed to every step of a run. The model never sees it."""
     handoff: str
+    briefing: str = ""          # facts about the customer, for the supervisor's prompt
 
 
 TEAM = {
     "order_agent": ("Questions about orders and parcels, the options, prices and stock of products in the catalog, "
                     "and changes to a PENDING order: items, address or payment method. Also the default address."),
     "refund_agent": ("Everything that sends money back: cancel a pending order, return or "
-                     "exchange a delivered order."),
+                     "exchange a delivered order, ask a person to approve a refund."),
     "knowledge_agent": ("Searches the shop's help documents: rules and services, and guides such as how to build, "
                         "use or clean a product, technical details, sizes, spare parts and delivery times. Not "
                         "needed before a change: the other agents already know the rules."),
@@ -50,28 +52,31 @@ JOBS = {
 Hand each piece of work to the right agent, one at a time, and give it every detail the customer
 gave: order numbers, item names, reasons, payment choice. For several requests, finish one before
 the next. Then tell the customer what happened in a few friendly sentences.
-Before anything is changed, tell the customer exactly what will change and ask for their yes. After their
-yes, send the whole change to the agent and write "the customer agreed" in the task. Ask other questions only if no agent can look the detail up.
+When the customer wants a change, send it to the agent right away. Do not ask the customer to
+confirm: the platform does that. Ask a question only if a detail is missing that no agent can look up.
 Never ask for an order number: the agents can see all of this customer's orders. Never ask how to
 pay or refund: the agents use the order's own payment method unless the customer chose another.
 Only say something was done if an agent reported DONE. Never invent amounts, dates or rules.
+If an agent says approval was asked for, say that a person will review it and reply in this chat.
 Keep article titles in square brackets, such as [Topic: Section], right after the fact they belong to.
 The catalog and the help documents hold different facts. If one of them does not have the answer to a
-question about a product, ask the agent for the other one before you tell the customer that you don't know.""",
+question about a product, ask the agent for the other one before you tell the customer that you don't know.
+Use transfer_to_human only when no agent can help.""",
     "order_agent": """You look up orders and change pending ones. Look things up before you change
 them. Never ask for identity: the customer is signed in, and get_my_profile shows their orders.
-If your task says that the customer agreed, make the change now and don't ask again. If it does not
-say so, change nothing and report the exact details, so that they can be asked. Collect all items first, because
+When you have what you need, call the tool that makes the change. The platform shows the customer
+the exact change and asks for their yes, so do not ask yourself. Collect all items first, because
 an order's items can be changed only once. Work out every sum or price difference with calculate.
 For a price difference use the order's own payment method, unless the customer
-chose another.
+chose another: the platform shows it to them before anything happens.
 Finish with a short factual report.""",
     "refund_agent": """You handle cancellations, returns and exchanges. Look up the order first.
-If your task says that the customer agreed, make the change now and don't ask again. If it does not
-say so, change nothing and report the exact details, so that they can be asked. Refunds go to the original payment method unless the
+When you have what you need, call the tool. The platform shows the customer the exact change and
+asks for their yes, so do not ask yourself. Refunds go to the original payment method unless the
 customer picked a gift card on their account. Work out every sum or price difference with calculate.
 For a price difference use the order's own payment method, unless the customer
-chose another. If a tool answers DENIED or NOT
+chose another: the platform shows it to them before anything happens. If a tool answers NEEDS APPROVAL, call
+request_refund_approval with the proposal_id it gives you, once. If a tool answers DENIED or NOT
 POSSIBLE, explain why and stop. Finish with a short factual report.""",
     "knowledge_agent": """You answer questions using search_help only. Search once for each separate
 question, with a short, general question such as "Do you ship abroad?". Use the articles'
@@ -85,7 +90,7 @@ def shop_tools(gate: ToolGate) -> dict:
     """Thin wrappers: the text a model reads, then straight to the gate."""
 
     def go(runtime: ToolRuntime[Acting], tool_name: str, /, **args) -> str:
-        return gate.call(runtime.context.handoff, tool_name, args)
+        return gate.call(runtime.context.handoff, tool_name, args, confirm=interrupt)
 
     @tool
     def search_help(query: str, runtime: ToolRuntime[Acting]) -> str:
@@ -177,21 +182,33 @@ def shop_tools(gate: ToolGate) -> dict:
         return go(runtime, "exchange_delivered_order_items", order_id=order_id, item_ids=item_ids,
                   new_item_ids=new_item_ids, payment_method_id=payment_method_id)
 
+    @tool
+    def request_refund_approval(proposal_id: str, runtime: ToolRuntime[Acting]) -> str:
+        """Ask a person to approve a change that a tool refused with NEEDS APPROVAL."""
+        return go(runtime, "request_refund_approval", proposal_id=proposal_id)
+
+    @tool
+    def transfer_to_human(reason: str, runtime: ToolRuntime[Acting]) -> str:
+        """Hand the conversation to a person when no agent can help."""
+        return go(runtime, "transfer_to_human", reason=reason)
+
     return {t.name: t for t in (
         search_help, get_my_profile, get_order_details, find_products, get_product_details,
         track_parcel, calculate, modify_pending_order_items, modify_pending_order_payment,
         modify_pending_order_address, modify_user_address, cancel_pending_order,
         return_delivered_order_items, exchange_delivered_order_items,
+        request_refund_approval, transfer_to_human,
     )}
 
 
 READING = ("get_my_profile", "get_order_details", "find_products", "get_product_details",
            "track_parcel", "calculate")
 TOOLSETS = {
+    "supervisor": ("transfer_to_human",),
     "order_agent": (*READING, "modify_pending_order_items", "modify_pending_order_payment",
                     "modify_pending_order_address", "modify_user_address"),
     "refund_agent": (*READING, "cancel_pending_order", "return_delivered_order_items",
-                     "exchange_delivered_order_items"),
+                     "exchange_delivered_order_items", "request_refund_approval"),
     "knowledge_agent": ("search_help",),
 }
 
@@ -222,7 +239,8 @@ class Team:
             who = self.identity.open_handoff(request.runtime.context.handoff)
             shop = TENANTS[who.tenant]
             rules = "" if name == "knowledge_agent" else f"\n\n# Shop rules\n{shop.policy}"
-            return f"You are the {name.replace('_', ' ')} of {shop.name}.\n{JOBS[name]}\nThe customer is signed in.{rules}"
+            return (f"You are the {name.replace('_', ' ')} of {shop.name}.\n{JOBS[name]}\n"
+                    f"The customer is signed in.{request.runtime.context.briefing if boss else ''}{rules}")
 
         return create_agent(
             self.models.model("supervisor" if boss else "specialist"), tools=tools, name=name,
@@ -245,8 +263,8 @@ class Team:
                 except AgentOff:
                     self.table.write(event(me.tenant, me.run_id, "handoff", f"{name} is switched off",
                                            reason="agent_off"))
-                    return "UNAVAILABLE: this agent is switched off. Do not try again."
+                    return "UNAVAILABLE: this agent is switched off. Do not try again. A person will follow up."
                 return str(out["messages"][-1].text)       # only the report comes back
             return delegate
 
-        return [ask(n) for n in TEAM]
+        return [*(ask(n) for n in TEAM), *self._tools("supervisor")]

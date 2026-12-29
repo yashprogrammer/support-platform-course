@@ -48,8 +48,10 @@
     <section class="col" aria-label="Chat">
       <div class="bar"><button class="round plain phone" data-show="side" aria-label="Your chats"><svg class="icon"><use href="#i-list"/></svg></button>
         <span id="face"></span><div class="grow"><h2 id="name">AI assistant</h2><span class="small" id="status"></span></div>
+        <button class="btn" id="person" type="button" hidden></button>
         <button class="round plain phone" data-show="orders" aria-label="Your orders"><svg class="icon"><use href="#i-box"/></svg></button></div>
       <div class="log" id="log" aria-live="polite"></div>
+      <div id="offer" hidden><span>Not solved? A person from the team can take over.</span></div>
       <div class="compose"><form id="form"><textarea id="text" rows="1" aria-label="Your message" placeholder="Write a message"></textarea><button class="round" id="send" aria-label="Send"><svg class="icon"><use href="#i-send"/></svg></button></form></div>
     </section>
     <aside class="col" id="shop-side" aria-label="Your orders">
@@ -98,8 +100,8 @@ async function chats() {
 // ---- the chat
 function hello() {
   const box = el("div", "hello"), logo = icon("logo"), row = el("div", "row"), name = me.user.split("_")[0]; logo.removeAttribute("class");
-  for (const q of ["What is your return policy?", "How long does delivery take?", "Show me all my orders with prices"]) row.append(button("", q, () => send(q)));
-  box.append(logo, el("h2", "", `Hello ${name[0].toUpperCase() + name.slice(1)}, how can we help?`), el("p", "", "Our AI assistant knows the shop and your orders."), row); return box;
+  for (const q of ["What is your return policy?", "How long does delivery take?", "Show me all my orders with prices", "I want to talk to a person"]) row.append(button("", q, () => send(q)));
+  box.append(logo, el("h2", "", `Hello ${name[0].toUpperCase() + name.slice(1)}, how can we help?`), el("p", "", "Our AI assistant answers first. A person from the team can take over at any time."), row); return box;
 }
 function turn(m) {
   if (m.role === "update") return el("p", "news", m.text);
@@ -110,14 +112,29 @@ function turn(m) {
 }
 function draw(data, steps) {
   const log = $("log"); log.replaceChildren(); head(data); if (!data) return log.append(hello());
-  data.messages.forEach(m => log.append(turn(m)));
+  const q = data.run && data.run.status === "waiting_confirmation" ? data.run.question : null;
+  data.messages.forEach((m, i) => { if (!q || i < data.messages.length - 1) log.append(turn(m)); });
+  if (q) {
+    const t = el("div", "turn"), box = el("div", "ask"), row = el("div", "row");
+    row.append(button("go", "Yes, go ahead", () => decide(data.run.id, true)), button("", "No", () => decide(data.run.id, false)));
+    box.append(el("h3", "", q.summary + " Shall I go ahead?"), facts(Object.entries(q.facts)), row); t.append(face("ai"), box); log.append(t);
+  }
   if (steps) {
     const t = el("div", "turn"), ul = el("ul", "steps"); t.append(face("ai"), ul); log.append(t);
     steps.forEach((s, i) => { const li = el("li"); if (i < steps.length - 1) li.append(icon("check")); li.append(s); ul.append(li); });
   }
   log.scrollTop = log.scrollHeight;
 }
-function head() { $("face").replaceChildren(face("ai")); $("status").textContent = "Usually answers within a minute"; }
+// Who answers in this chat, and the button to change that.
+function head(data) {
+  const staff = data?.messages.findLast(m => m.role === "staff")?.by, person = !!data?.person, last = data?.messages.at(-1);
+  $("face").replaceChildren(person ? face("person", staff) : face("ai"));
+  $("name").textContent = person ? (staff ? `${staff} from the team` : "The support team") : "AI assistant";
+  $("status").textContent = person ? "A person has this chat and will answer here" : "Usually answers within a minute";
+  const swap = $("person"), offer = $("offer"); swap.hidden = !data || !!data.run; swap.textContent = person ? "Back to the assistant" : "Talk to a person";
+  offer.hidden = swap.hidden || person || !last?.offer_person; if (!offer.hidden) offer.append(swap); else $("name").parentNode.after(swap);
+  swap.onclick = async () => { swap.disabled = true; try { await api(`/v1/conversations/${conv}/${person ? "assistant" : "person"}`, {}); await refresh(); } catch (e) { fail(e); } swap.disabled = false; };
+}
 async function refresh(steps) {
   if (!conv) return; const id = conv, data = await api("/v1/conversations/" + id), key = JSON.stringify([data, steps]);
   if (id === conv && key !== shown) { shown = key; draw(data, steps); }
@@ -131,6 +148,7 @@ async function waiting(work, more = []) {
   await Promise.all([refresh(), orders(), chats()]);
 }
 const fail = e => say(e.message);
+async function decide(run, yes) { document.querySelectorAll(".ask button").forEach(b => b.disabled = true); try { await waiting(() => api(`/v1/runs/${run}/confirm`, {yes})); } catch (e) { fail(e); shown = ""; refresh().catch(() => {}); } }
 async function send(text) {
   if (!text || busy) return; $("text").value = ""; grow();
   try { await waiting(async () => { conv = (await api("/v1/chat", {message: text, conversation_id: conv, send_id: crypto.randomUUID()})).conversation_id; }, [{role: "customer", text, at: Date.now() / 1000}]); } catch (err) { $("text").value = text; fail(err); }
