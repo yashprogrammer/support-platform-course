@@ -60,6 +60,7 @@ class Result:
     reply: str = ""
     state_ok: bool = False
     seconds: float = 0
+    tokens: int = 0
 
     @property
     def tools_ok(self) -> bool:
@@ -214,6 +215,7 @@ def _changes(result: Result, table, runs: list[dict], shop: str = SHOP) -> None:
         result.calls += [tidy(e["data"]["tool"], e["data"]["args"]) for e in table.query(pk, "EV#")
                          if e["kind"] == "tool_result" and e["data"]["tool"] in WRITES
                          and e["data"]["result"].startswith("DONE")]
+        result.tokens += sum(m["tokens"] for m in table.query(pk, "MODEL#"))
 
 
 def _account(table, user_id: str, shop: str = SHOP) -> dict:
@@ -263,6 +265,7 @@ def save(name: str, model: str, results: list[Result]) -> None:
     path.write_text(json.dumps({
         "setup": model, "split": "practice", "date": time.strftime("%Y-%m-%d"),
         "situations": [{"id": r.task.id, "passed": r.passed, "seconds": round(r.seconds, 1),
+                        "tokens": r.tokens,
                         "message": r.task.message, "expected": calls(r.expected),
                         "got": calls(r.calls), "reply": r.reply}
                        for r in results]}, indent=1, ensure_ascii=False))

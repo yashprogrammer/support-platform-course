@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
 from ..ai.checks import Checks, Verdict, recorder, wrong_numbers
-from ..ai.models import Models
+from ..ai.models import BudgetSpent, ModelGateway, NoModel, Scope, scope
 from ..core import keys
 from ..core.journal import event, message
 from ..core.ports import Put, Table
@@ -39,11 +39,12 @@ TO_PERSON = "I want to get this right, so a person will take over from here. The
 # The reply itself tells the customer that somebody will take care of it.
 PROMISED = re.compile(r"\b(person|human|colleague|specialist|someone|somebody|team member)\b[^.\n]{0,40}\b(will|is going to)\b", re.I)
 SEVERAL = re.compile(r"[,;]|\?.*\?|\b(and|also|plus)\b", re.I | re.S)        # maybe more than one question
+BUSY = "We are very busy right now, so a person will take over from here. They will reply in this chat."
 
 
 class Engine:
     def __init__(self, table: Table, runs: Runs, team: Team, checks: Checks, search: Search,
-                 models: Models, identity: Identity):
+                 models: ModelGateway, identity: Identity):
         self.table, self.runs, self.team, self.checks = table, runs, team, checks
         self.search, self.models, self.identity = search, models, identity
 
@@ -54,6 +55,7 @@ class Engine:
         if run is None:
             return "skipped"
         log.info("message from %s: %s", run["user_id"], run["input"])
+        token = scope.set(Scope(tenant, run["conversation_id"], run_id))
         writer = recorder.set(lambda v: self._record(run, v))
         try:
             with self.runs.keep_lease(run):
@@ -61,6 +63,9 @@ class Engine:
         except LeaseLost:
             log.warning("run %s was taken over by another worker", run_id)
             return "lost"
+        except (BudgetSpent, NoModel) as e:
+            log.error("run %s: %s", run_id, e)
+            return self._finish(run, BUSY, person=type(e).__name__)
         except AgentOff as e:
             log.warning("run %s: %s is switched off", run_id, e)
             return self._finish(run, TO_PERSON, person="agent_off")
@@ -70,6 +75,7 @@ class Engine:
             return "retry"
         finally:
             recorder.reset(writer)
+            scope.reset(token)
 
     def _record(self, run: dict, v: Verdict) -> None:
         self.table.write(event(run["tenant"], run["id"], "check", f"{v.check}: {v.value}",
@@ -134,12 +140,15 @@ class Engine:
         return "waiting_confirmation"
 
     def _faq(self, run: dict, text: str, config: dict) -> str:
-        """General questions skip the agents: cheaper and faster.
+        """General questions skip the agents: cheaper, faster, and cacheable.
         It is still the knowledge agent's job, so its off switch counts here."""
         tenant = run["tenant"]
         if is_off(self.table, tenant, "knowledge_agent"):
             return self._finish(run, TO_PERSON, person="agent_off", config=config)
-        self.table.write(event(tenant, run["id"], "step", "Searching the help centre"))
+        if hit := self.search.cached(tenant, text):
+            self.table.write(event(tenant, run["id"], "step", "Found a ready answer", cache="hit"))
+            return self._finish(run, hit["answer"], config=config, kind="faq", found=hit.get("found", []))
+        self.table.write(event(tenant, run["id"], "step", "Searching the help centre", cache="miss"))
         questions = self._questions(run, text)
         hits = {q: self.search.find(tenant, q) for q in questions}
         known = [q for q in questions if self.checks.evidence(q, hits[q])]
@@ -159,6 +168,8 @@ class Engine:
         if self.checks.answer_unsupported(reply, articles, []):
             return self._finish(run, TO_PERSON, person="answer_check", config=config)
         found = citations.articles(articles)
+        if not missing:
+            self.search.remember(tenant, text, reply, found)
         return self._finish(run, reply, config=config, kind="faq", found=found, unsolved=bool(missing))
 
     def _questions(self, run: dict, text: str) -> list[str]:

@@ -1,8 +1,10 @@
-"""The help centre: versioned documents and search with re-ranking.
+"""The help centre: versioned documents, search with re-ranking, FAQ cache.
 
   add       save one document's parts and vectors. Nobody finds them yet
   go_live   switch the shop to a new list of documents in one write
   find      closest 50 parts in this shop's live documents → re-rank → best 5
+  cache     an answered FAQ is reused for a question with the same meaning,
+            only in the same shop and while the same documents are live
 
 Every key starts with the shop, and each hit's audience is checked again
 before it is used, so an internal note can never be quoted to a customer.
@@ -226,7 +228,7 @@ class Search:
         return self.publish(tenant, self.folder(tenant))
 
     def version(self, tenant: str) -> str:
-        """Changes with every change of the live list."""
+        """Changes with every change of the live list. The FAQ cache hangs on it."""
         return (self.table.get(keys.shop(tenant), "DOCS") or {}).get("version", "")
 
     # ------------------------------------------------------------ searching
@@ -242,6 +244,23 @@ class Search:
             ranked = [(c, c["closeness"]) for c in picked][:best]
         return [Hit(c["doc"], c["title"], c["text"], float(s), not rerank or s >= self.models.strong_at)
                 for c, s in ranked if c["audience"] == audience]          # checked again before use
+
+    # ------------------------------------------------------------ FAQ cache
+    def cached(self, tenant: str, question: str) -> dict | None:
+        entries = [e for e in self.table.query(keys.cache(tenant, self.version(tenant)), "Q#")
+                   if e["expires"] > now()]
+        if not entries:
+            return None
+        close = np.array([e["vector"] for e in entries]) @ self.models.embed([question])[0]
+        i = int(np.argmax(close))
+        return entries[i] if close[i] >= self.models.same_question_at else None
+
+    def remember(self, tenant: str, question: str, answer: str, found: list[dict], hours: float = 24) -> None:
+        """Only called for general questions whose answer passed its check."""
+        self.table.write(Put({
+            "pk": keys.cache(tenant, self.version(tenant)), "sk": f"Q#{keys.digest(question.lower())}",
+            "question": question, "answer": answer, "found": found, "expires": now() + hours * 3600, "at": stamp(),
+            "vector": [round(float(x), 6) for x in self.models.embed([question])[0]]}, force=True))
 
 
 def build_search(cfg: Settings, table: Table) -> Search:

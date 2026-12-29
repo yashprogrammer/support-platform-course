@@ -29,10 +29,12 @@ def last(shop, run):
     return shop.table.query(f"T#urban-nest#C#{run['conversation_id']}", "MSG#")[-1]
 
 
-def test_the_customer_can_read_the_article(shop):
+def test_the_customer_can_read_the_article_also_from_the_cache(shop):
     q = "What is your return policy?"
     first = last(shop, shop.ask(q))
     assert first["sources"] and all(f"[{s['title']}]" in first["text"] for s in first["sources"])
+    assert shop.p.search.cached("urban-nest", q)
+    assert last(shop, shop.ask(q))["sources"] == first["sources"]
 
 
 def test_sources_also_arrive_through_the_agents(shop):

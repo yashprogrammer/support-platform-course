@@ -4,8 +4,8 @@ It reads the customer's words with patterns and picks a tool, which is enough
 to run the whole platform on a laptop and in CI. It is NOT intelligent. It
 proves the plumbing around a model, never the quality of one.
 
-    fake        works
-    fake-down   always fails, like a provider that is down
+    fake        works          fake-b      works (the other side of an A/B test)
+    fake-down   always fails   (to test the fallback)
 """
 from __future__ import annotations
 

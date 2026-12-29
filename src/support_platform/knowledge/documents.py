@@ -20,7 +20,7 @@ from contextvars import copy_context
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from ..ai.checks import Checks
-from ..ai.models import Models
+from ..ai.models import BudgetSpent, ModelGateway, NoModel, Scope, scope
 from ..core import keys
 from ..core.clock import now
 from ..core.journal import outbox
@@ -66,7 +66,7 @@ def shop_for(who: Principal, asked: str | None) -> str:
 
 
 class Library:
-    def __init__(self, table: Table, queue: Queue, files: Files, search: Search, models: Models,
+    def __init__(self, table: Table, queue: Queue, files: Files, search: Search, models: ModelGateway,
                  checks: Checks, parser: LlamaParse):
         self.table, self.queue, self.files, self.search = table, queue, files, search
         self.models, self.checks, self.parser = models, checks, parser
@@ -271,11 +271,12 @@ class Library:
             return f"A picture from {d['title']}."
         import base64
         near = next((x["title"] for x in parts if x["place"].endswith(f" {p.page}")), d["title"])
+        scope.set(Scope(tenant, f"document {d['id']}"))
         try:
             reply = self.models.model("specialist").invoke([SystemMessage(LOOK), HumanMessage([
                 {"type": "text", "text": f"The picture belongs to “{near}”."},
                 {"type": "image_url", "image_url": {"url": f"data:{p.mime};base64,{base64.b64encode(p.data).decode()}"}}])])
-        except Exception as e:  # noqa: BLE001 - the document is still useful without it
+        except (NoModel, BudgetSpent) as e:
             log.warning("a picture was not described: %s", e)
             return ""
         return str(reply.text).strip().replace("[", "(").replace("]", ")")

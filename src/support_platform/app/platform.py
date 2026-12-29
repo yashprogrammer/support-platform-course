@@ -9,7 +9,7 @@ from ..agents.engine import Engine
 from ..agents.runs import Runs
 from ..agents.toolgate import ToolGate
 from ..ai.checks import Checks, build_checks
-from ..ai.models import Models
+from ..ai.models import ModelGateway
 from ..core import tracing
 from ..core.config import Settings
 from ..core.faults import Faults
@@ -34,7 +34,7 @@ class Platform:
     policy: PolicyGate
     checks: Checks
     search: Search
-    models: Models
+    models: ModelGateway
     gate: ToolGate
     runs: Runs
     approvals: Approvals
@@ -58,7 +58,7 @@ def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | N
     tracing.turn_on(cfg.trace)
     checks = checks or build_checks(cfg)
     search = build_search(cfg, table)
-    models = Models(cfg, model_factory)
+    models = ModelGateway(table, cfg, model_factory)
     courier = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key)
     faults = Faults(cfg.crash_at, f"{cfg.sqlite_path}.crashed-{cfg.crash_at}" if cfg.crash_at else "")
     gate = ToolGate(table, identity, policy, checks, search, courier, faults)

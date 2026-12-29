@@ -31,6 +31,8 @@ WHY = {
     "agent_off": "The agent for this is switched off",
     "run_failed": "The assistant failed several times",
     "not_resolved": "The assistant could not solve it",
+    "BudgetSpent": "Today's AI budget is used up",
+    "NoModel": "No AI model answered",
 }
 
 

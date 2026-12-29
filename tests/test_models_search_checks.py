@@ -1,15 +1,98 @@
-"""The search and the decision checks."""
+"""The model gateway, the search, the cache and the decision checks."""
+import threading
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from support_platform.ai.checks import CAREFUL, Checks, SupportRules
+from support_platform.ai.models import BudgetSpent, NoModel, Route, Scope, scope
+from support_platform.core import clock
+from support_platform.core.config import Settings
 from support_platform.knowledge.search import split
 
 
 class Broken(SupportRules):
     def _classify(self, state, questions):
         raise ConnectionError("down")
+
+
+# ---------------------------------------------------------------- model gateway
+def used_models(shop, run):
+    return [m["model"] for m in shop.table.query(f"T#{run['tenant']}#R#{run['id']}", "MODEL#")]
+
+
+def test_fallback_keeps_the_chat_working(make_shop):
+    shop = make_shop(model="fake-down", model_fallback="fake", decision_model="rules")
+    r = shop.ask(f"Where is order {shop.orders()[0]['order_id']}?")
+    assert "delivered" in r["reply"] and set(used_models(shop, r)) == {"fake"}
+
+
+def test_all_models_down_hands_over_to_a_person(make_shop):
+    shop = make_shop(model="fake-down", decision_model="rules")
+    r = shop.ask("Where are my orders?")
+    assert (r["status"], r["outcome"]) == ("done", "person") and "a person will take over" in r["reply"]
+
+
+def test_a_broken_model_is_skipped_for_a_while(make_shop):
+    asked = []
+
+    def factory(name):
+        class M:
+            def bind_tools(self, tools=(), **k):
+                return self
+
+            def invoke(self, messages, **k):
+                asked.append(name)
+                if name == "bad":
+                    raise TimeoutError
+                return AIMessage("hi")
+        return M()
+    shop = make_shop(model="bad", model_fallback="good", model_factory=factory, decision_model="rules")
+    m = shop.p.models.model("supervisor")
+    for _ in range(5):
+        assert m.invoke([HumanMessage("x")]).content == "hi"
+    assert asked.count("bad") == 3 and asked.count("good") == 5
+
+
+def test_ab_split_is_fair_and_sticky():
+    route = Route(["a"], challenger="b", percent=20)
+    sides = [route.pick(f"conv_{i}")[0] for i in range(5000)]
+    assert 0.17 < sides.count("b") / 5000 < 0.23
+    assert all(route.pick(f"conv_{i}")[0] == s for i, s in enumerate(sides))
+    assert route.pick(next(f"conv_{i}" for i, s in enumerate(sides) if s == "b")) == ["b", "a"]
+
+
+def test_50_parallel_calls_cannot_overspend(make_shop):
+    shop = make_shop(daily_token_budget=20_000)
+    model, results = shop.p.models.model("specialist"), []
+
+    def call():
+        scope.set(Scope("urban-nest", "c"))
+        try:
+            model.invoke([HumanMessage("ARTICLES: " + "word " * 2000)])
+            results.append("ok")
+        except BudgetSpent:
+            results.append("stopped")
+    ts = [threading.Thread(target=call) for _ in range(50)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert shop.p.models.spent("urban-nest") <= 20_000
+    assert set(results) == {"ok", "stopped"} and len(results) == 50
+    assert shop.p.models.spent("everyday-store") == 0            # one shop cannot use another's budget
+
+
+def test_a_failed_call_gives_its_tokens_back(make_shop):
+    shop = make_shop(model="fake-down")
+    scope.set(Scope("urban-nest", "c"))
+    with pytest.raises(NoModel):
+        shop.p.models.model("specialist").invoke([HumanMessage("x")])
+    assert shop.p.models.spent("urban-nest") == 0
+
+
+def test_gateway_models_use_the_configured_address():
+    from support_platform.ai.models import make_model
+    m = make_model("gateway:claude-haiku-5-5", Settings(model_gateway_url="http://gateway.local/v1"))
+    assert m.model_name == "claude-haiku-5-5" and "gateway.local" in str(m.openai_api_base)
 
 
 # ---------------------------------------------------------------- search
@@ -29,6 +112,30 @@ def test_staff_articles_never_reach_a_customer(shop):
     q = "internal review score limit warning signs for refunds fraud guide"
     assert all(h.doc != "internal-fraud-guide" for h in shop.p.search.find("urban-nest", q, best=50))
     assert shop.p.search.find("urban-nest", q, audience="staff")[0].doc == "internal-fraud-guide"
+
+
+def test_a_new_version_goes_live_in_one_step_and_retires_the_cache(shop):
+    q = "What is your return policy?"
+    assert "30 days" in shop.ask(q)["reply"] and shop.p.search.cached("urban-nest", q)
+    docs = {"returns": "# Returns\n## Return window\nAsk for the return within 45 days of delivery. Policy for returns."}
+    old = shop.p.search.version("urban-nest")
+    assert shop.p.search.publish("urban-nest", docs) != old
+    assert shop.p.search.cached("urban-nest", q) is None
+    assert "45 days" in shop.ask(q)["reply"]
+
+
+def test_cache_never_crosses_shops_and_expires(shop):
+    q = "What is your return policy?"
+    shop.ask(q)
+    assert shop.p.search.cached("urban-nest", q) and shop.p.search.cached("everyday-store", q) is None
+    clock.travel(25 * 3600)
+    assert shop.p.search.cached("urban-nest", q) is None
+
+
+def test_personal_questions_are_never_cached(shop):
+    shop.ask(f"Where is order {shop.orders()[0]['order_id']}?")
+    shop.ask("Where are my orders?")
+    assert shop.table.query(f"T#urban-nest#FAQ#{shop.p.search.version('urban-nest')}") == []
 
 
 def test_no_evidence_means_no_answer(shop):
@@ -166,3 +273,52 @@ def test_groq_waits_when_asked_and_answers_in_a_strict_form(monkeypatch):
     assert made["max_retries"] == 6 and made["temperature"] == 0 and made["reasoning_effort"] == "medium"
     assert build_checks(cfg).models[0].form == {"method": "json_schema", "strict": True}
 
+
+def test_the_backup_has_its_own_settings(monkeypatch):
+    """The main model fails, the backup answers: with its own effort and its own wording."""
+    import support_platform.ai.models as models
+    from support_platform.ai.checks import CHAT_WORDING, Checks, SupportRules
+    from support_platform.ai.decisions import ChatDecisionModel
+    from support_platform.core.config import Settings
+    monkeypatch.setattr(models, "init_chat_model", lambda name, **kw: kw)
+    cfg = Settings(model="openai:a", model_effort="low", model_fallback="groq:b", backup_effort="medium")
+    assert models.make_model("openai:a", cfg)["reasoning_effort"] == "low"
+    assert models.make_model("groq:b", cfg)["reasoning_effort"] == "medium"
+
+    class Down(SupportRules):
+        def _classify(self, state, questions):
+            raise RuntimeError("no credits")
+
+    class Chat(ChatDecisionModel):
+        seen: list = []
+
+        def _classify(self, state, questions):
+            self.seen.append(questions["action_risk"])
+            return SupportRules()._classify(state, questions)
+
+    backup = Chat(model="b", seen=[])
+    assert Checks(Down(), backup).action_risk("Cancel order #W1", "cancel it") is False
+    assert backup.seen == [CHAT_WORDING["action_risk"]]
+
+
+def test_special_spaces_do_not_slip_past_our_checks(make_shop):
+    """Groq writes "90 days" with a narrow space. The number check looks for a normal one."""
+    from support_platform.ai.checks import wrong_numbers
+    said = "Return it within 90\u202fdays to your [credit card\u202f1]."
+
+    class Fancy:
+        def invoke(self, messages, **kw):
+            return AIMessage(said, tool_calls=[
+                {"name": "t", "args": {"to": ["[credit card\u00a01]"], "n": 1}, "id": "1"}])
+
+    gateway = make_shop(model_factory=lambda name: Fancy()).p.models
+    token = scope.set(Scope("urban-nest", "c1"))
+    try:
+        reply = gateway.call("specialist", [], {})
+    finally:
+        scope.reset(token)
+    assert reply.content == "Return it within 90 days to your [credit card 1]."
+    assert reply.tool_calls[0]["args"] == {"to": ["[credit card 1]"], "n": 1}
+    evidence = "Returns are possible for 30 days."
+    assert wrong_numbers(said, evidence, []) == set()               # what slipped through before
+    assert wrong_numbers(reply.content, evidence, []) == {"90"}

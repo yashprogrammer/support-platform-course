@@ -31,6 +31,10 @@ def places(tenant: str) -> str:
     return f"T#{tenant}#PLACES"
 
 
+def cache(tenant: str, version: str) -> str:
+    return f"T#{tenant}#FAQ#{version}"
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 

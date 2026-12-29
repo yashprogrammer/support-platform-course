@@ -18,6 +18,7 @@
     GET  /v1/documents[/{id}]         the help documents of a company  (admin, platform admin)
     POST /v1/documents, /v1/documents/{id}/read | publish | take-down | delete, /v1/documents/undo
     GET  /v1/pictures/{doc}/{name}    a picture from a document that an answer is based on
+    GET  /v1/usage                    tokens used today                (staff)
 
 The API only saves the message and answers at once. The work happens in the
 worker, so a slow model never blocks the site. Tenant and user always come
@@ -319,6 +320,11 @@ def routes(app: FastAPI) -> None:
     def close_ticket(conversation_id: str, who: Who, p: P):
         p.helpdesk.close(who, conversation_id)
         return {"ok": True}
+
+    @app.get("/v1/usage")
+    def usage(who: Who, p: P):
+        p.approvals.waiting(who)
+        return {"tokens_today": p.models.spent(who.tenant), "budget": p.cfg.daily_token_budget}
 
     # ------------------------------------------------------------ admin
     @app.get("/v1/people")

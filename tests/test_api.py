@@ -80,6 +80,7 @@ def test_staff_pages(api):
     assert api.post(f"/v1/approvals/{a['id']}", json={"approve": True}, headers=amy).status_code == 200
     api.shop.worker.drain()
     assert api.shop.order(order)["status"] == "return requested"
+    assert api.get("/v1/usage", headers=amy).json()["tokens_today"] > 0
 
 
 def test_only_an_admin_has_the_kill_switch(api):

@@ -22,7 +22,7 @@ from langchain.agents.middleware import (
 from langchain.tools import ToolRuntime, tool
 from langgraph.types import interrupt
 
-from ..ai.models import Models
+from ..ai.models import ModelGateway
 from ..core.journal import event
 from ..core.ports import Table
 from ..core.tenants import TENANTS
@@ -221,7 +221,7 @@ TOOLSETS = {
 
 # ---------------------------------------------------------------- the team
 class Team:
-    def __init__(self, gate: ToolGate, models: Models, identity: Identity, table: Table,
+    def __init__(self, gate: ToolGate, models: ModelGateway, identity: Identity, table: Table,
                  checkpointer, tools: dict | None = None):
         self.gate, self.models, self.identity, self.table = gate, models, identity, table
         self.tools = tools or shop_tools(gate)
@@ -245,8 +245,9 @@ class Team:
             who = self.identity.open_handoff(request.runtime.context.handoff)
             shop = TENANTS[who.tenant]
             rules = "" if name == "knowledge_agent" else f"\n\n# Shop rules\n{shop.policy}"
-            return (f"You are the {name.replace('_', ' ')} of {shop.name}.\n{JOBS[name]}\n"
-                    f"The customer is signed in.{request.runtime.context.briefing if boss else ''}{rules}")
+            # The same words first, what is new last: the provider's prompt cache works from the start of the text.
+            always = f"You are the {name.replace('_', ' ')} of {shop.name}.\n{JOBS[name]}\nThe customer is signed in."
+            return f"{always}{rules}{request.runtime.context.briefing if boss else ''}"
 
         return create_agent(
             self.models.model("supervisor" if boss else "specialist"), tools=tools, name=name,

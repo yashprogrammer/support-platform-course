@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `12-pay-once`.** Its guide is [docs/steps/12-pay-once.md](docs/steps/12-pay-once.md).
+> **You are looking at branch `13-model-gateway`.** Its guide is [docs/steps/13-model-gateway.md](docs/steps/13-model-gateway.md).
 
 <details>
   <summary>Table of contents</summary>

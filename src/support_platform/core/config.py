@@ -22,10 +22,19 @@ class Settings:
     visibility_seconds: float = 30.0       # an unfinished message comes back after this
     # identity
     jwt_secret: str = DEV_SECRET
-    # models: fake | provider:model
-    model: str = "fake"
+    # models: fake | provider:model | gateway:model
+    model: str = "fake"                   # used wherever the next two are empty
+    model_supervisor: str = ""
+    model_specialist: str = ""
+    model_fallback: str = ""              # comma-separated, tried in order
+    model_ab: str = ""                    # the challenger in an A/B test …
+    model_ab_percent: int = 0             # … and its share of conversations
+    model_gateway_url: str = ""           # AgentCore Gateway or Bifrost
+    model_gateway_key: str = ""
     model_effort: str = ""                # reasoning effort, for models that have it
+    backup_effort: str = ""               # the same for the backups ("" = like the main model)
     model_timeout: float = 45.0
+    daily_token_budget: int = 2_000_000   # per shop
     # decision checks: rules | openai-decisions:<model> | provider:model
     decision_model: str = ""              # "" = rules with MODEL=fake, else MODEL
     decision_backup: str = ""
