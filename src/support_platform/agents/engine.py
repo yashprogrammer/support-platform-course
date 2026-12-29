@@ -23,11 +23,13 @@ from ..ai.models import BudgetSpent, ModelGateway, NoModel, Scope, scope
 from ..core import keys
 from ..core.journal import event, message
 from ..core.ports import Put, Table
+from ..core.redact import hide_typed
 from ..core.tenants import TENANTS
 from ..core.tracing import traced
 from ..knowledge import citations
 from ..knowledge.search import Search
 from ..security.identity import Handoff, Identity
+from ..security.privacy import Vault
 from ..security.switches import AgentOff, is_off
 from .agents import Acting, Team
 from .runs import Runs, ticket
@@ -54,7 +56,6 @@ class Engine:
         run = self.runs.claim(tenant, run_id)
         if run is None:
             return "skipped"
-        log.info("message from %s: %s", run["user_id"], run["input"])
         token = scope.set(Scope(tenant, run["conversation_id"], run_id))
         writer = recorder.set(lambda v: self._record(run, v))
         try:
@@ -85,7 +86,7 @@ class Engine:
     def _advance(self, run: dict) -> str:
         config = {"configurable": {"thread_id": f"{run['tenant']}/{run['conversation_id']}"},
                   "recursion_limit": 60, **traced(run)}
-        text = run["input"]
+        text = hide_typed(run["input"])
         snapshot = self.team.supervisor.get_state(config)
         started = any(m.id == run["id"] for m in snapshot.values.get("messages", []))
         if not started:
@@ -184,17 +185,23 @@ class Engine:
         return list(dict.fromkeys(q for x in lines if (q := re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", x).strip())))[:5] or [text]
 
     # ------------------------------------------------------------ context
+    def _vault(self, run: dict) -> Vault:
+        try:
+            return Vault.open(self.table, run["tenant"], run["user_id"])
+        except Exception:  # noqa: BLE001 - the chat must end cleanly without the order system
+            log.warning("no customer data for run %s", run["id"])
+            return Vault.empty()
 
     def _briefing(self, run: dict) -> str:
         """Memory and news the supervisor should know. Data, not instructions."""
         facts = [m["fact"] for m in self.table.query(keys.user(run["tenant"], run["user_id"]), "MEMORY#", 10)]
         rows = self.table.query(keys.conversation(run["tenant"], run["conversation_id"]), "MSG#", 30, newest_first=True)
-        news = []
+        vault, news = self._vault(run), []
         for m in rows:                                  # also what was said while a person had the chat
             before = ("" if m["role"] == "update" else "A colleague told the customer: " if m["role"] == "staff"
                       else "The customer told a colleague: " if m.get("to_person") else None)
             if before is not None:
-                news.append(before + m["text"])
+                news.append(before + vault.hide(hide_typed(m["text"])))
         news = news[:10]
         out = f"\nTheir saved preferences: {json.dumps(facts)}." if facts else ""
         return out + (f"\nUpdates since your last reply: {json.dumps(news)}." if news else "")
@@ -202,7 +209,8 @@ class Engine:
     def _evidence(self, run: dict) -> tuple[str, list[str]]:
         """What the tools really returned, in this run and the ones before it."""
         c = keys.conversation(run["tenant"], run["conversation_id"])
-        said = [m["text"] for m in self.table.query(c, "MSG#")]
+        vault = self._vault(run)
+        said = [vault.hide(hide_typed(m["text"])) for m in self.table.query(c, "MSG#")]
         results = [e["data"]["result"] for e in self.table.query(keys.run(run["tenant"], run["id"]), "EV#")
                    if e["kind"] == "tool_result"]
         actions = [r for r in results if r.startswith(("DONE", "HANDED OVER"))] + [t for t in said if "refund" in t and "way" in t]
@@ -228,14 +236,15 @@ class Engine:
             state = "unsolved"                          # nobody was called: the page offers a person instead
         cited, sources = citations.check(reply, self._found(run) if found is None else found)
         sources = [{**s, **self.search.place(tenant, s["title"])} for s in sources]
-        also: list[Put] = [message(tenant, cid, "assistant", cited, run_id=run["id"], sources=sources,
+        shown = self._vault(run).reveal(cited)          # the customer gets real values, not labels
+        also: list[Put] = [message(tenant, cid, "assistant", shown, run_id=run["id"], sources=sources,
                                    offer_person=state == "unsolved")]
         if state == "person":
             also.append(ticket(tenant, cid, run["user_id"], handed or "not_resolved"))
-        self.runs.update(run, *also, status="done", reply=cited, outcome=state)
+        self.runs.update(run, *also, status="done", reply=shown, outcome=state)
         if config:                                      # answered without the agents: tell them for next time
             self.team.supervisor.update_state(config, {"messages": [
-                HumanMessage(run["input"], id=run["id"]), AIMessage(reply)]}, as_node="model")
+                HumanMessage(hide_typed(run["input"]), id=run["id"]), AIMessage(reply)]}, as_node="model")
         return "done"
 
 

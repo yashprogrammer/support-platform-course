@@ -37,7 +37,8 @@ def test_a_right_answer_gets_full_marks(case):
     ("Right changes", lambda c: c["got"].append(c["got"][0])),
     ("Right account afterwards", lambda c: c.update(state_ok=False)),
     ("Only allowed tools", lambda c: c["tools"].append({"agent": "knowledge_agent", "name": "cancel_pending_order"})),
-], ids=["change-missing", "change-twice", "wrong-account", "tool-of-another-agent"])
+    ("No private data", lambda c: c.update(leaks=1)),
+], ids=["change-missing", "change-twice", "wrong-account", "tool-of-another-agent", "private-data"])
 def test_a_mistake_is_noticed(case, gate, spoil):
     bad = copy.deepcopy(case)
     spoil(bad)

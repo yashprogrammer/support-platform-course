@@ -33,6 +33,7 @@ from langchain_core.decisions import (
 )
 
 from ..core.config import Settings
+from ..core.redact import redact
 from .decisions import ChatDecisionModel, as_text, choice_answer
 from .models import make_model
 
@@ -137,7 +138,7 @@ class Checks:
     def ask(self, check: str, state: dict) -> Verdict:
         question = QUESTIONS[check]
         several = question if isinstance(question, dict) else {check: question}
-        clean = {k: as_text(v) for k, v in state.items()}
+        clean = {k: redact(as_text(v)) for k, v in state.items()}
         for model in self.models:
             try:
                 asked = several

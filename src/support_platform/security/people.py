@@ -14,6 +14,7 @@ import secrets
 from typing import Protocol
 
 from ..core import keys
+from ..core.journal import Audit
 from ..core.ports import Put, Table
 from ..shop.seed import STAFF
 from ..shop.shop import NotPossible
@@ -46,8 +47,8 @@ class DemoDirectory:
 
 
 class People:
-    def __init__(self, table: Table, directory: Directory | None = None):
-        self.table, self.directory = table, directory or DemoDirectory()
+    def __init__(self, table: Table, audit: Audit, directory: Directory | None = None):
+        self.table, self.audit, self.directory = table, audit, directory or DemoDirectory()
 
     def check(self, who: Principal) -> Principal:
         """On every request: is this person still welcome, and with which role?"""
@@ -114,7 +115,8 @@ class People:
 
     def _save(self, who: Principal, p: dict, what: str) -> None:
         self.table.write(Put({"pk": keys.shop(who.tenant), "sk": f"PERSON#{p['user_id']}", **p}, force=True))
+        self.audit.add(who.tenant, "admin", who.user_id, what, login=p["login"], role=p["role"])
 
 
-def build_people(cfg, table: Table) -> People:
-    return People(table)
+def build_people(cfg, table: Table, audit: Audit) -> People:
+    return People(table, audit)

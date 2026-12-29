@@ -31,6 +31,7 @@ uv run python -m support_platform.evals.report        # then open evals/report.h
 | 1 | Right changes | `ToolCorrectnessMetric` | Code | 1.0 |
 | 2 | Right account afterwards | our own `FinalState` | Code | 1.0 |
 | 3 | Only allowed tools | `ToolPermissionMetric` | Code | 1.0 |
+| 4 | No private data | our own `NoPrivateData` | Code | 1.0 |
 | 5 | Matches the articles | `FaithfulnessMetric` | AI judge | 0.9 |
 | 6 | Answers the question | `AnswerRelevancyMetric` | AI judge | 0.8 |
 | 7 | Tells the key facts | `GEval` | AI judge | 1.0 |

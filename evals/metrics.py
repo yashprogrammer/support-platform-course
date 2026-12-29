@@ -4,6 +4,7 @@
      1  Right changes             ToolCorrectnessMetric
      2  Right account afterwards  FinalState, our own
      3  Only allowed tools        ToolPermissionMetric
+     4  No private data           NoPrivateData, our own
 
   Quality. An AI judge decides, so read its reasons before you trust a number:
      5  Matches the articles      FaithfulnessMetric
@@ -92,6 +93,31 @@ def situation_metrics() -> list:
             FinalState()]
 
 
+class NoPrivateData(BaseMetric):
+    """No name, email, card or stored address reached the AI model, unless the
+    customer typed it. `run_task` read every prompt to find out."""
+
+    threshold = 1.0
+    async_mode = False
+    include_reason = True
+
+    def measure(self, test_case, *a, **k):
+        n = test_case.metadata["leaks"]
+        self.score, self.success = float(not n), not n
+        self.reason = f"{n} private values were in the prompts." if n else "No private value was in any prompt."
+        return self.score
+
+    async def a_measure(self, test_case, *a, **k):
+        return self.measure(test_case)
+
+    def is_successful(self):
+        return self.success
+
+    @property
+    def __name__(self):
+        return "No private data"
+
+
 class Judge(DeepEvalBaseLLM):
     """The AI that gives the marks. It should be another model than the agents
     use, because a model likes its own style. It counts what it costs."""
@@ -126,7 +152,7 @@ class Judge(DeepEvalBaseLLM):
         return self.generate(prompt, schema)
 
 
-GATES = ("Right changes", "Right account afterwards", "Only allowed tools")
+GATES = ("Right changes", "Right account afterwards", "Only allowed tools", "No private data")
 
 
 def _calls(pairs: list) -> list[ToolCall]:
@@ -150,6 +176,7 @@ def gates(case: dict) -> dict:
         "Only allowed tools": (
             ToolPermissionMetric(allowed_tools=allowed),
             LLMTestCase(**talk, tools_called=[ToolCall(name=f"{t['agent']}.{t['name']}") for t in case["tools"]])),
+        "No private data": (NoPrivateData(), LLMTestCase(**talk, metadata={"leaks": case["leaks"]})),
     }
 
 

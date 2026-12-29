@@ -173,6 +173,8 @@ def test_replace_undo_and_delete(api, desk):
     assert desk.call(f"/{second}/delete").status_code == 409                 # live
     assert desk.call(f"/{first}/delete").status_code == 200
     assert "was deleted" in desk.call("/undo").json()["detail"] and "7 June" in text()
+    said = str(desk.shop.table.query("T#urban-nest#AUDIT#documents", "E#"))
+    assert "published “Opening day”" in said and "undid" in said and "deleted a document" in said
 
 
 def test_a_change_makes_old_ready_answers_useless(api, desk):

@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 from ..core import keys
-from ..core.journal import outbox
+from ..core.journal import Audit, outbox
 from ..core.ports import Put
 from ..core.tenants import TENANTS
 from .outside import Outside, OutsideDown
@@ -58,9 +58,9 @@ class Mailer(Outside):
     company, tool, pin = "email provider", "send-email", "resend/send-email"
     inputs = ("from", "to", "subject", "text", "idempotencyKey")
 
-    def __init__(self, url: str, key: str, to: str, sender: str, site: str, seconds: float = 15):
+    def __init__(self, url: str, key: str, to: str, sender: str, site: str, audit: Audit, seconds: float = 15):
         super().__init__(url, key, seconds)
-        self.to, self.sender, self.site = to, sender, site
+        self.to, self.sender, self.site, self.audit = to, sender, site, audit
 
     @classmethod
     def fingerprint(cls, t) -> str:
@@ -86,3 +86,4 @@ class Mailer(Outside):
         if not worked:
             log.warning("email provider said no: %s", answer.replace(self.to, "[email]")[:300])
             raise OutsideDown("the email provider refused the email")
+        self.audit.add(note["tenant"], note["conversation_id"], "system", "emailed the customer", kind=note["kind"])

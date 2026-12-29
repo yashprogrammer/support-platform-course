@@ -13,6 +13,7 @@ from ..ai.models import ModelGateway
 from ..core import tracing
 from ..core.config import Settings
 from ..core.faults import Faults
+from ..core.journal import Audit
 from ..integrations.courier import Courier
 from ..integrations.mail import Mailer
 from ..integrations.pins import approved
@@ -36,6 +37,7 @@ class Platform:
     checks: Checks
     search: Search
     models: ModelGateway
+    audit: Audit
     gate: ToolGate
     runs: Runs
     approvals: Approvals
@@ -55,23 +57,21 @@ def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | N
         raise RuntimeError("Unsafe production settings: " + "; ".join(issues))
     storage = open_storage(cfg)
     table = storage.table
-    identity, policy = build_identity(cfg), PolicyGate()
+    identity, policy, audit = build_identity(cfg), PolicyGate(), Audit(table)
     tracing.turn_on(cfg.trace)
     checks = checks or build_checks(cfg)
     search = build_search(cfg, table)
     models = ModelGateway(table, cfg, model_factory)
     courier = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key)
     faults = Faults(cfg.crash_at, f"{cfg.sqlite_path}.crashed-{cfg.crash_at}" if cfg.crash_at else "")
-    gate = ToolGate(table, identity, policy, checks, search, courier, faults)
+    gate = ToolGate(table, identity, policy, checks, search, audit, courier, faults)
     runs = Runs(table, cfg.lease_seconds, cfg.max_attempts)
     team = Team(gate, models, identity, table, storage.checkpointer, approved(shop_tools(gate)))
     return Platform(
-        cfg, storage, identity, policy, checks, search, models, gate, runs,
-        Approvals(table),
-        Helpdesk(table), build_people(cfg, table),
-        Library(table, storage.queue, storage.files, search, models, checks,
+        cfg, storage, identity, policy, checks, search, models, audit, gate, runs, Approvals(table, audit),
+        Helpdesk(table, audit), build_people(cfg, table, audit),
+        Library(table, storage.queue, storage.files, search, models, checks, audit,
                 parser or LlamaParse(cfg.llama_cloud_api_key, cfg.llama_cloud_url)),
         PaymentWorker(table, MockProvider(table), faults),
-        Mailer(cfg.email_mcp_url, cfg.resend_api_key, cfg.email_to, cfg.email_from, cfg.site_url),
-        team,
+        Mailer(cfg.email_mcp_url, cfg.resend_api_key, cfg.email_to, cfg.email_from, cfg.site_url, audit), team,
         Engine(table, runs, team, checks, search, models, identity), faults)

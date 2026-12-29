@@ -22,7 +22,7 @@ class PretendResend(Mailer):
 
     def __init__(self, shop):
         super().__init__("https://mail.example/mcp", "a-key", "inbox@example.com", "shop@example.com",
-                         "https://shop.example")
+                         "https://shop.example", shop.p.audit)
         self.sent = {}
 
     @asynccontextmanager
@@ -83,6 +83,7 @@ def test_a_cancelled_order_sends_an_email(box):
     assert got.startswith("DONE") and not box.p.mailer.sent                 # saved first, sent later
     box.worker.drain()
     assert f"Order {order['order_id']} is cancelled" in subjects(box)
+    assert "emailed the customer" in [e["what"] for e in box.p.audit.entries("urban-nest", run["conversation_id"])]
 
 
 def test_the_provider_gets_no_private_data(box):

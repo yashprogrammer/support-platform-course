@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from ..core import keys
 from ..core.clock import now, stamp
-from ..core.journal import message, outbox
+from ..core.journal import Audit, message, outbox
 from ..core.ports import Conflict, Put, Table
 from ..core.tenants import TENANTS
 from ..integrations.mail import email
@@ -33,8 +33,8 @@ def request_ops(approval_id: str, who: Handoff, tool: str, args: dict, p: Plan, 
 
 
 class Approvals:
-    def __init__(self, table: Table):
-        self.table = table
+    def __init__(self, table: Table, audit: Audit):
+        self.table, self.audit = table, audit
 
     def waiting(self, who: Principal) -> list[dict]:
         self._staff(who)
@@ -62,7 +62,8 @@ class Approvals:
         a = {k: v for k, v in a.items() if k not in ("gpk", "gsk")}
         a |= {"status": "approved" if approve else "rejected", "decided_by": who.user_id,
               "decided_at": now(), "reason": reason}
-        ops = [Put(a)]
+        ops = [Put(a), *self.audit.ops(who.tenant, a["conversation_id"], who.user_id,
+                                       a["status"], approval=approval_id, reason=reason)]
         if approve:
             ops.append(outbox("events", {"type": "approved", "tenant": who.tenant, "id": approval_id}))
         else:
@@ -100,7 +101,10 @@ class Approvals:
         for a in late:
             deadline = now() + TENANTS[a["tenant"]].approval_hours * HOUR
             try:
-                self.table.write(Put({**a, "level": 2, "deadline": deadline, "gsk": stamp(deadline)}))
+                self.table.write(
+                    Put({**a, "level": 2, "deadline": deadline, "gsk": stamp(deadline)}),
+                    *self.audit.ops(a["tenant"], a["conversation_id"], "system",
+                                    "moved to a senior approver", approval=a["id"]))
             except Conflict:
                 continue
         return len(late)

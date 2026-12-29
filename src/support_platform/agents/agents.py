@@ -85,12 +85,24 @@ as [Topic: Section]. If the articles do not answer the question, say so.""",
 }
 
 
+PRIVATE = """Private details appear as labels in square brackets, such as [credit card 1] or [saved address].
+Use a label exactly as written, in tools and in what you write. The customer sees the real value instead.
+An address label stands for the whole address with its suite, so write nothing more about the address next to it.
+After you changed the address of an order, its new address is [address of order #W0000000], with that order's number."""
+
+
+def ask_by_number(question: dict) -> dict:
+    """Pause the agents. What they save and what is traced holds only the number
+    of the question, because its text shows the customer's real card or address."""
+    return interrupt({"plan": question["plan"]})
+
+
 # ---------------------------------------------------------------- tools
 def shop_tools(gate: ToolGate) -> dict:
     """Thin wrappers: the text a model reads, then straight to the gate."""
 
     def go(runtime: ToolRuntime[Acting], tool_name: str, /, **args) -> str:
-        return gate.call(runtime.context.handoff, tool_name, args, confirm=interrupt)
+        return gate.call(runtime.context.handoff, tool_name, args, confirm=ask_by_number)
 
     @tool
     def search_help(query: str, runtime: ToolRuntime[Acting]) -> str:
@@ -99,7 +111,7 @@ def shop_tools(gate: ToolGate) -> dict:
 
     @tool
     def get_my_profile(runtime: ToolRuntime[Acting]) -> str:
-        """The signed-in customer's profile: payment methods, order numbers and address."""
+        """The signed-in customer's payment methods, order numbers and address, as labels."""
         return go(runtime, "get_my_profile")
 
     @tool
@@ -133,7 +145,7 @@ def shop_tools(gate: ToolGate) -> dict:
                                    payment_method_id: str, runtime: ToolRuntime[Acting]) -> str:
         """Swap items in a pending order for other options of the same product. Works once per order.
         new_item_ids[i] replaces item_ids[i]. payment_method_id pays or receives the difference:
-        its id, such as gift_card_0000000."""
+        its label, such as [gift card 1]."""
         return go(runtime, "modify_pending_order_items", order_id=order_id, item_ids=item_ids,
                   new_item_ids=new_item_ids, payment_method_id=payment_method_id)
 
@@ -141,24 +153,30 @@ def shop_tools(gate: ToolGate) -> dict:
     def modify_pending_order_payment(order_id: str, payment_method_id: str,
                                      runtime: ToolRuntime[Acting]) -> str:
         """Pay a pending order with another payment method on the account.
-        payment_method_id: its id, such as credit_card_0000000."""
+        payment_method_id: its label, such as [credit card 1]."""
         return go(runtime, "modify_pending_order_payment", order_id=order_id,
                   payment_method_id=payment_method_id)
 
     @tool
-    def modify_pending_order_address(order_id: str, address1: str, city: str, state: str, country: str, zip: str,
-                                     runtime: ToolRuntime[Acting], address2: str = "") -> str:
-        """Change where a pending order is delivered. state is like 'CA', country 'USA', address2 may be empty."""
-        return go(runtime, "modify_pending_order_address", order_id=order_id, address1=address1,
-                  address2=address2, city=city, state=state, country=country, zip=zip)
+    def modify_pending_order_address(order_id: str, runtime: ToolRuntime[Acting], use_address: str = "",
+                                     address1: str = "", address2: str = "", city: str = "", state: str = "",
+                                     country: str = "", zip: str = "") -> str:
+        """Change where a pending order is delivered.
+        For an address the shop already has, give only its label in use_address, such as [saved address]
+        or [address of order #W0000000]. To change only a part of it, give the label and that part.
+        For a new one, fill in the other fields: state is like 'CA', country 'USA', address2 may be empty."""
+        return go(runtime, "modify_pending_order_address", order_id=order_id, use_address=use_address,
+                  address1=address1, address2=address2, city=city, state=state, country=country, zip=zip)
 
     @tool
-    def modify_user_address(address1: str, city: str, state: str, country: str, zip: str,
-                            runtime: ToolRuntime[Acting], address2: str = "") -> str:
+    def modify_user_address(runtime: ToolRuntime[Acting], use_address: str = "", address1: str = "",
+                            address2: str = "", city: str = "", state: str = "", country: str = "",
+                            zip: str = "") -> str:
         """Change the customer's default address. Orders already placed keep theirs.
-        state is like 'CA', country 'USA', address2 may be empty."""
-        return go(runtime, "modify_user_address", address1=address1, address2=address2,
-                  city=city, state=state, country=country, zip=zip)
+        For the address of an order, give only its label in use_address, such as [address of order #W0000000].
+        To change only a part of an address, give its label and that part. For a new one, fill in the other fields: state is like 'CA', country 'USA'."""
+        return go(runtime, "modify_user_address", use_address=use_address, address1=address1,
+                  address2=address2, city=city, state=state, country=country, zip=zip)
 
     @tool
     def cancel_pending_order(order_id: str, reason: str, runtime: ToolRuntime[Acting]) -> str:
@@ -169,7 +187,7 @@ def shop_tools(gate: ToolGate) -> dict:
     def return_delivered_order_items(order_id: str, item_ids: list[str], payment_method_id: str,
                                      runtime: ToolRuntime[Acting]) -> str:
         """Return items from a delivered order. Works once per order, so list all items.
-        payment_method_id: the id of the original one, or of a gift card on the account."""
+        payment_method_id: the label of the original one, or of a gift card on the account."""
         return go(runtime, "return_delivered_order_items", order_id=order_id, item_ids=item_ids,
                   payment_method_id=payment_method_id)
 
@@ -178,7 +196,7 @@ def shop_tools(gate: ToolGate) -> dict:
                                        payment_method_id: str, runtime: ToolRuntime[Acting]) -> str:
         """Exchange delivered items for other options of the same product. Works once per order.
         new_item_ids[i] replaces item_ids[i]. payment_method_id pays or receives the difference:
-        its id, such as gift_card_0000000."""
+        its label, such as [gift card 1]."""
         return go(runtime, "exchange_delivered_order_items", order_id=order_id, item_ids=item_ids,
                   new_item_ids=new_item_ids, payment_method_id=payment_method_id)
 
@@ -247,7 +265,7 @@ class Team:
             rules = "" if name == "knowledge_agent" else f"\n\n# Shop rules\n{shop.policy}"
             # The same words first, what is new last: the provider's prompt cache works from the start of the text.
             always = f"You are the {name.replace('_', ' ')} of {shop.name}.\n{JOBS[name]}\nThe customer is signed in."
-            return f"{always}{rules}{request.runtime.context.briefing if boss else ''}"
+            return f"{always}\n{PRIVATE}{rules}{request.runtime.context.briefing if boss else ''}"
 
         return create_agent(
             self.models.model("supervisor" if boss else "specialist"), tools=tools, name=name,

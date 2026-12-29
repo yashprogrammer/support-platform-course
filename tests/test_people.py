@@ -55,7 +55,7 @@ def test_a_new_login(shop):
         def add(self, tenant, login, user_id, role, password):
             self.got = (tenant, login, user_id, role, password)
             return True
-    people = People(shop.table, Passwords())
+    people = People(shop.table, shop.p.audit, Passwords())
     new = people.add(shop.staff("ada", "admin"), " Bob ", "approver")
     assert people.directory.got == (URBAN, "bob.urban-nest", "bob", "approver", new["password"]) and len(new["password"]) >= 14
     saved = [r for r in shop.table.query(f"T#{URBAN}", "PERSON#")]

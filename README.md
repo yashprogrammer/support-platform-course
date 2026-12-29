@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `15-security-tests`.** Its guide is [docs/steps/15-security-tests.md](docs/steps/15-security-tests.md).
+> **You are looking at branch `16-tracing-and-audit`.** Its guide is [docs/steps/16-tracing-and-audit.md](docs/steps/16-tracing-and-audit.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -97,7 +97,7 @@ The app is in `src/support_platform/`. Each folder has one job:
 | `shop/` | Orders and refunds, approvals, payments, support tickets |
 | `knowledge/` | The help articles: read documents, search them, name the source |
 | `integrations/` | Other companies' services: the courier and the emails |
-| `security/` | Who you are and what you may do |
+| `security/` | Who you are, what you may do, what must stay private |
 | `adapters/` | The database and the queue: SQLite |
 | `core/` | What every other folder needs: settings, tracing and more |
 | `evals/` | Measures how good the agents are |
@@ -167,7 +167,6 @@ Take the branches in order. Each one starts with a problem that the branch befor
 3. Try it in the **app**, then read the file marked "Read this one".
 4. Run the **tests**.
 
-Some problems are left in on purpose. `tests/test_still_open.py` lists them, with the branch that solves each one.
 
 Go to a branch, and see what it adds:
 

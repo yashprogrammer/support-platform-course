@@ -8,6 +8,7 @@ from support_platform.ai.checks import CAREFUL, Checks, SupportRules
 from support_platform.ai.models import BudgetSpent, NoModel, Route, Scope, scope
 from support_platform.core import clock
 from support_platform.core.config import Settings
+from support_platform.core.redact import redact
 from support_platform.knowledge.search import split
 
 
@@ -173,6 +174,22 @@ def test_an_unsure_model_counts_as_careful():
     assert Checks(Unsure()).intake("hi") == "person"
 
 
+def test_personal_data_never_reaches_the_decision_model():
+    seen = []
+
+    class Spy(SupportRules):
+        def _classify(self, state, questions):
+            seen.append(str(state))
+            return super()._classify(state, questions)
+    Checks(Spy()).intake("I am at jo@example.com, 415-555-0123, 12 Oak Street, card 4242 4242 4242 4242, order #W1234567")
+    assert not any(x in seen[0] for x in ("jo@", "0123", "Oak", "4242")) and "#W1234567" in seen[0]
+
+
+def test_redaction_leaves_order_numbers_and_prices():
+    text = "Order #W1234567 cost $1,234.50 and arrived 12 days ago."
+    assert redact(text) == text
+
+
 def test_an_invented_amount_is_caught_and_a_person_takes_over(make_shop):
     """The model claims a refund that never happened, twice."""
     class Liar:
@@ -198,6 +215,20 @@ def test_one_bad_answer_is_rewritten(make_shop):
     shop = make_shop(model_factory=lambda name: Learner())
     r = shop.ask("Where is my refund?")
     assert r["reply"] == "I do not see a refund on your account." and r["outcome"] == "resolved"
+
+
+def test_card_numbers_are_removed_before_any_model_sees_them(make_shop):
+    seen = []
+
+    class Spy:
+        def bind_tools(self, tools=(), **k):
+            return self
+
+        def invoke(self, messages, **k):
+            seen.append(" ".join(str(m.content) for m in messages))
+            return AIMessage("Thanks!")
+    make_shop(model_factory=lambda name: Spy()).ask("my card is 4242 4242 4242 4242")
+    assert "4242" not in "".join(seen) and "[card removed]" in seen[0]
 
 
 def test_a_reply_in_blocks_reaches_the_customer_as_plain_text(make_shop):

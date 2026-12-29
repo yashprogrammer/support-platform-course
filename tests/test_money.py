@@ -5,6 +5,7 @@ import pytest
 
 from support_platform.agents.toolgate import LeaseLost
 from support_platform.core import clock
+from support_platform.core.journal import story
 from support_platform.core.ports import Check, Put
 from support_platform.security.identity import NotAllowed
 from support_platform.shop.shop import NotPossible
@@ -211,6 +212,21 @@ def test_the_order_changed_while_waiting(pending):
     pending.worker.drain()
     assert pending.approvals()[0]["status"] == "failed" and pending.refunds() == []
     assert "could not be carried out" in pending.chat(pending.run)[-1]
+
+
+def test_audit_shows_the_story_and_notices_tampering(pending):
+    pending.p.approvals.decide(pending.staff(), pending.approval["id"], True)
+    pending.worker.drain()
+    chain = pending.run["conversation_id"]
+    audit = pending.p.audit
+    assert [e["what"] for e in audit.entries("urban-nest", chain)] == [
+        "needs approval", "asked for approval", "approved", "changed"]
+    assert audit.intact("urban-nest", chain)
+    assert story(pending.table, "urban-nest", pending.run["user_id"]).endswith("Nobody changed this log.")
+    entry = audit.entries("urban-nest", chain)[2]
+    pending.table.write(Put({**entry, "who": "someone else"}))
+    assert not audit.intact("urban-nest", chain)
+    assert story(pending.table, "urban-nest", pending.run["user_id"]).endswith("SOMEBODY CHANGED THIS LOG.")
 
 
 def test_a_shop_without_its_own_limit_still_sends_a_huge_refund_to_a_person(shop):

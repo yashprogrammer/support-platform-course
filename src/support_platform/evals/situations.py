@@ -6,6 +6,8 @@ an automatic customer says yes when asked, and this is graded:
   tools   the changes the agents made, with their exact values
   state   the customer's orders and account afterwards, compared with what the
           answer key produces. Plain code decides, no AI judge.
+  private no name, email, card or stored address was sent to the chat model,
+          unless the customer typed it
 
     uv run python -m support_platform.evals.situations                     # check the evaluation itself
     uv run python -m support_platform.evals.situations --model openai:<m> --limit 20 --tries 3
@@ -34,6 +36,7 @@ from ..app.platform import build
 from ..app.worker import Worker
 from ..core.config import ROOT, Settings
 from ..core.keys import new_id
+from ..security.privacy import ADDRESS, Vault, private_values
 from ..shop.payments import relay
 from ..shop.seed import load
 from ..shop.shop import WRITES, NotPossible, plan
@@ -63,6 +66,7 @@ class Result:
     state_ok: bool = False
     seconds: float = 0
     tokens: int = 0
+    leaks: set[str] = field(default_factory=set)
     dollars: float = 0
     turns: list[dict] = field(default_factory=list)         # the whole chat: {"role", "text"}
     tools: list[dict] = field(default_factory=list)         # every tool call: {"agent", "name", "args", "result"}
@@ -75,7 +79,7 @@ class Result:
 
     @property
     def passed(self) -> bool:
-        return self.state_ok and self.tools_ok
+        return self.state_ok and self.tools_ok and not self.leaks
 
 
 def tidy(name: str, args: dict) -> dict:
@@ -171,10 +175,12 @@ def tasks(split: str = "all") -> list[Task]:
 # ---------------------------------------------------------------- the oracle
 class Oracle:
     """Plays the answer key through the real agents. `spoil` breaks one answer,
-    to check that the grader notices."""
+    to check that the grader notices. Like any model it sends labels, except for
+    what the customer typed, so the evaluation also proves that labels are enough."""
 
-    def __init__(self, task: Task, spoil: str = ""):
+    def __init__(self, task: Task, spoil: str = "", vault=None):
         self.todo, self.bound = deepcopy(task.actions), []
+        self.typed, self.vault = task.message.lower(), vault
         if spoil == "skip" and self.todo:
             self.todo.pop()
         elif spoil == "wrong_value" and self.todo:
@@ -201,11 +207,23 @@ class Oracle:
             return AIMessage("Everything you asked for is taken care of.")
         name, args = self.todo[0]["name"], self.todo[0]["args"]
         if name in self.bound:
-            return AIMessage("", tool_calls=[{"name": name, "args": args, "id": new_id("call")}])
+            return AIMessage("", tool_calls=[{"name": name, "args": self._labels(args), "id": new_id("call")}])
         if f"ask_{OWNER[name]}" in self.bound:
             return AIMessage("", tool_calls=[{"name": f"ask_{OWNER[name]}", "args": {"request": "next step"},
                                               "id": new_id("call")}])
         return AIMessage("My part is finished.")
+
+    def _labels(self, args: dict) -> dict:
+        """Swap every private value that the customer did not type for its label."""
+        vault, args = self.vault(), dict(args)
+        if "payment_method_id" in args:
+            args["payment_method_id"] = vault.label(args["payment_method_id"])
+        if "address1" in args and args["address1"].lower() not in self.typed:
+            for label, a in vault.addresses.items():
+                new = {f: args[f] for f in ADDRESS if args[f] != a[f]}
+                if all(str(v).lower() in self.typed for v in new.values()):      # the rest is typed
+                    return {k: v for k, v in args.items() if k not in ADDRESS} | {"use_address": label} | new
+        return args
 
 
 # ---------------------------------------------------------------- running
@@ -242,8 +260,17 @@ def _expected(task: Task, table, shop: str = SHOP) -> tuple[list[dict], dict]:
     return works, {"user": _facts(user), **{o: _facts(v) for o, v in orders.items()}}
 
 
-def _read(result: Result, text: str) -> None:
-    """One prompt that went to the chat model: the help articles in it."""
+def _secret(table, task: Task, shop: str = SHOP) -> set[str]:
+    """This customer's private values, except those they typed themselves."""
+    user = table.get(f"T#{shop}", f"USER#{task.user_id}")
+    orders = [table.get(f"T#{shop}", f"ORDER#{o}") for o in user["orders"]]
+    typed = task.message.lower()
+    return {v for v in private_values(user, orders) if v not in typed}
+
+
+def _read(result: Result, text: str, secret: set[str]) -> None:
+    """One prompt that went to the chat model: private values and help articles in it."""
+    result.leaks |= {v for v in secret if v in text.lower()}
     if "\nARTICLES:\n" in text:                                # a general question goes straight to the articles
         result.articles.append(text.split("\nARTICLES:\n", 1)[1].strip())
 
@@ -251,10 +278,11 @@ def _read(result: Result, text: str) -> None:
 def _watch(p, task: Task, result: Result) -> None:
     """Read everything that goes to the chat model."""
     real = p.models.call
+    secret = _secret(p.storage.table, task)
 
     def call(route, messages, bound, **kw):
         text = "\n".join(f"{m.content} {getattr(m, 'tool_calls', '')}" for m in messages)
-        _read(result, text)
+        _read(result, text, secret)
         return real(route, messages, bound, **kw)
     p.models.call = call
 
@@ -293,7 +321,7 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
         shutil.copy(seed, path)
         cfg = {"sqlite_path": str(path)}
         if model == "oracle":
-            player = Oracle(task, spoil)
+            player = Oracle(task, spoil, lambda: Vault.open(p.storage.table, SHOP, task.user_id))
             p = build(Settings(**cfg), model_factory=lambda n: player, checks=Checks(SupportRules()))
         else:
             p = build(Settings.from_env(model=model, email_to="", **cfg))
@@ -332,6 +360,7 @@ def save(name: str, model: str, split: str, results: list[Result], note: str = "
         "setup": model, "split": {"train": "practice", "test": "unseen"}.get(split, "practice"), "date": time.strftime("%Y-%m-%d"),
         "situations": [{"id": r.task.id, "passed": r.passed, "seconds": round(r.seconds, 1),
                         "tokens": r.tokens,
+                        "leaks": len(r.leaks),
                         "message": r.task.message, "expected": calls(r.expected),
                         "got": calls(r.calls), "reply": r.reply,
                         "state_ok": r.state_ok, "facts": r.task.facts, "turns": r.turns, "tools": r.tools,
@@ -363,7 +392,7 @@ def main() -> int:
         if not all(r.passed for r in rs):
             bad = next(r for r in rs if not r.passed)
             print(f"FAIL {i:>4}  tools {'ok ' if bad.tools_ok else 'BAD'}  state {'ok ' if bad.state_ok else 'BAD'}  "
-                  f"{bad.reply[:90]!r}")
+                  f"private {'BAD' if bad.leaks else 'ok '}  {bad.reply[:90]!r}")
     flat = [r for rs in results.values() for r in rs]
     if a.save:
         save(a.save, a.model, a.split, flat)

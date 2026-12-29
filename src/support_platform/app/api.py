@@ -358,6 +358,7 @@ def routes(app: FastAPI) -> None:
         if name not in AGENTS:
             raise HTTPException(404, "No such agent")
         turn(p.storage.table, who.tenant, name, on=body.enabled)
+        p.audit.add(who.tenant, "admin", who.user_id, "agent switched " + ("on" if body.enabled else "off"), agent=name)
         return {"agent": name, "enabled": body.enabled}
 
     # ------------------------------------------------------------ help documents

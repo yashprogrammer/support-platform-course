@@ -1,7 +1,7 @@
 """One page with every saved evaluation: evals/report.html.
 
     uv run python -m support_platform.evals.situations --model openai:<id> --save my-run
-    uv run --group evals python evals/score.py evals/results/<file>.json      # the metrics of the rubric
+    uv run --group evals python evals/score.py evals/results/<file>.json      # the ten metrics of the rubric
     uv run python -m support_platform.evals.report        # then open evals/report.html
 
 It only shows what is in evals/results/. It never calls an AI model.
@@ -37,7 +37,7 @@ def result_row(r: dict) -> str:
     note = f"<br><span class=soft>{escape(r['note'])}</span>" if r.get("note") else ""
     return (f"<tr><td>{escape(r['setup'])}{note}</td><td><div class=bar><i style='width:{share:.0%}'></i></div></td>"
             f"<td class=n>{right} of {len(s)}</td><td class=n>{share:.0%}</td>"
-            f"<td class=n>{sum(x['seconds'] for x in s) / len(s):.0f} s</td></tr>")
+            f"<td class=n>{sum(x['seconds'] for x in s) / len(s):.0f} s</td><td class=n>{sum(x['leaks'] for x in s)}</td></tr>")
 
 
 def by_situation(r: dict) -> dict[str, list[dict]]:
@@ -66,6 +66,7 @@ RUBRIC = {                                     # name: (what it asks, who decide
     "Right changes": ("Were exactly the right changes made, with the exact values?", "Code", 1.0),
     "Right account afterwards": ("Are the orders and the account right at the end?", "Code", 1.0),
     "Only allowed tools": ("Did each agent use only its own tools?", "Code", 1.0),
+    "No private data": ("Did no private data reach the AI model?", "Code", 1.0),
     "Matches the articles": ("Does the answer agree with the help articles?", "AI judge", 0.9),
     "Answers the question": ("Is the reply about what was asked?", "AI judge", 0.8),
     "Tells the key facts": ("Did the customer hear every fact they needed?", "AI judge", 1.0),
@@ -140,11 +141,11 @@ def build() -> str:
     out = ["<h1>Evaluation report</h1><p class=soft>Made from the files in evals/results.</p>",
            *(rubric({**r, "situations": r["all"]}) for r in sorted(scored, key=lambda r: r["date"], reverse=True)),
            "<h2>Support situations</h2><p>Each situation is a customer request with a known right answer. It passes only if the agents made "
-           "exactly the right changes and the account is right afterwards. Code decides, not an AI judge.</p>"]
+           "exactly the right changes, the account is right afterwards and no private data reached the AI. Code decides, not an AI judge.</p>"]
     for split, about in SPLITS.items():
         if rows := [result_row(r) for r in runs if r["split"] == split]:
             out.append(f"<h3>{about}</h3><div class=wide><table><tr><th>Setup<th>Score<th class=n>Passed<th class=n>Share"
-                       f"<th class=n>Average time</tr>{''.join(rows)}</table></div>")
+                       f"<th class=n>Average time<th class=n>Private data leaks</tr>{''.join(rows)}</table></div>")
     if repeated:
         minimum = float((ROOT / "evals" / "minimum.txt").read_text())
         out.append("<h2>The same situations, several tries</h2><p>The same agent, the same message, and not always the same result. "

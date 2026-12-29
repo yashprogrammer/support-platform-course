@@ -71,6 +71,7 @@ def test_a_changed_tool_is_refused_and_recorded(shop, monkeypatch, tmp_path):
         Courier().track("896954309954")
     r = shop.ask(f"Where is the parcel for my order {shop.orders()[0]['order_id']}?")
     assert "not available right now" in r["reply"] and "delivered" in r["reply"]
+    assert "outside tool changed" in [e["what"] for e in shop.p.audit.entries("urban-nest", r["conversation_id"])]
 
 
 def test_a_dead_courier_does_not_stop_the_chat(make_shop):

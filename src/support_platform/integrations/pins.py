@@ -43,7 +43,7 @@ if __name__ == "__main__":
     before = json.loads(FILE.read_text())
     pins = {name: fingerprint(t) for name, t in sorted(shop_tools(None).items())}
     pins[Courier.pin] = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key).current_fingerprint()
-    mailer = Mailer(cfg.email_mcp_url, cfg.resend_api_key, "", "", "")
+    mailer = Mailer(cfg.email_mcp_url, cfg.resend_api_key, "", "", "", None)
     pins[Mailer.pin] = mailer.current_fingerprint() if cfg.resend_api_key else before.get(Mailer.pin)
     FILE.write_text(json.dumps(pins, indent=1) + "\n")
     print(f"Approved {len(pins)} tools")

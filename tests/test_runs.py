@@ -109,7 +109,7 @@ def test_kill_the_worker_and_the_refund_still_happens_exactly_once(shop, point):
     assert [b["cents"] for b in shop.bank()] == [9_900]
     calls = shop.table.query("BANK#CALLS")[0]["calls"]
     assert calls == (2 if point == "after_provider_paid" else 1)      # asked twice, paid once
-    assert get()["reply"].startswith("All done")
+    assert get()["reply"].startswith("All done") and shop.p.audit.intact("urban-nest", run["conversation_id"])
     assert sum("on its way" in m for m in shop.chat(run)) == 1
     if point == "after_first_tool":
         assert get()["epoch"] >= 2 and [e for e in shop.events(run) if "left off" in e["text"]]

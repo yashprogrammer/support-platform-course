@@ -23,7 +23,7 @@ from ..ai.checks import Checks
 from ..ai.models import BudgetSpent, ModelGateway, NoModel, Scope, scope
 from ..core import keys
 from ..core.clock import now
-from ..core.journal import outbox
+from ..core.journal import Audit, outbox
 from ..core.ports import Conflict, Delete, Files, Put, Queue, Table
 from ..core.tenants import TENANTS
 from ..security.identity import NotAllowed, Principal
@@ -67,9 +67,9 @@ def shop_for(who: Principal, asked: str | None) -> str:
 
 class Library:
     def __init__(self, table: Table, queue: Queue, files: Files, search: Search, models: ModelGateway,
-                 checks: Checks, parser: LlamaParse):
+                 checks: Checks, audit: Audit, parser: LlamaParse):
         self.table, self.queue, self.files, self.search = table, queue, files, search
-        self.models, self.checks, self.parser = models, checks, parser
+        self.models, self.checks, self.audit, self.parser = models, checks, audit, parser
 
     # ------------------------------------------------------------ the admin
     def list(self, tenant: str) -> dict:
@@ -117,6 +117,7 @@ class Library:
         if not self.files.has(self._original(tenant, d)):
             raise NotPossible("The file did not arrive. Please try again.")
         self.table.write(Put({**d, "status": "reading", "at": now()}), outbox("documents", {"tenant": tenant, "id": doc}))
+        self.audit.add(tenant, "documents", who.user_id, "uploaded a document", title=d["title"], file=d["name"], audience=d["audience"])
 
     def read(self, tenant: str, doc: str) -> dict:
         """What the assistant would know, exactly as it was read."""
@@ -157,6 +158,7 @@ class Library:
             self.search.go_live(tenant, docs, what)
         except Conflict as e:
             raise NotPossible("Someone else just changed the documents. Please look again.") from e
+        self.audit.add(tenant, "documents", who.user_id, what)
 
     def delete(self, who: Principal, tenant: str, doc: str) -> None:
         d = self._item(tenant, doc)
@@ -165,6 +167,7 @@ class Library:
         self.search.remove(tenant, doc, d.get("parts", 0))
         self.files.delete(f"{tenant}/{doc}/")
         self.table.write(Delete(d["pk"], d["sk"]))
+        self.audit.add(tenant, "documents", who.user_id, "deleted a document", title=d["title"])
 
     # ------------------------------------------------------------ pictures
     def picture(self, who: Principal, asked: str | None, doc: str, name: str) -> str:

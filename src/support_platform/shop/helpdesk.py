@@ -14,7 +14,7 @@ from contextlib import suppress
 from ..agents.runs import ticket
 from ..core import keys
 from ..core.clock import now
-from ..core.journal import message
+from ..core.journal import Audit, message
 from ..core.ports import Conflict, Put, Table
 from ..integrations.mail import email
 from ..security.identity import NotAllowed, Principal
@@ -37,8 +37,8 @@ WHY = {
 
 
 class Helpdesk:
-    def __init__(self, table: Table):
-        self.table = table
+    def __init__(self, table: Table, audit: Audit):
+        self.table, self.audit = table, audit
 
     def ticket(self, tenant: str, conversation_id: str) -> dict | None:
         """The open ticket of this chat, if a person has it."""
@@ -86,10 +86,12 @@ class Helpdesk:
         self.table.write(message(who.tenant, conversation_id, "staff", text.strip(), by=who.user_id.title()),
                          *([email(who.tenant, conversation_id, "reply")] if first else []),
                          Put({**t, "waiting": False, "at": now()}, force=True))
+        self.audit.add(who.tenant, conversation_id, who.user_id, "answered the customer")
 
     def close(self, who: Principal, conversation_id: str) -> None:
         t = self._mine(who, conversation_id)
         self._close(t, who.tenant, "The team has finished here. The assistant answers again if you need anything else.")
+        self.audit.add(who.tenant, conversation_id, who.user_id, "gave the chat back to the assistant")
 
     # ------------------------------------------------------------ small helpers
     @staticmethod
