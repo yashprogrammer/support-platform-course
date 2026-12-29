@@ -367,7 +367,7 @@ def routes(app: FastAPI) -> None:
         if who.role not in ("admin", "platform_admin"):
             raise NotAllowed("Only an admin can do this.")
         return [{"id": t.id, "name": t.name} for t in TENANTS.values()
-                if t.id == who.tenant or who.role == "platform_admin"]
+                if t.id == who.tenant or who.role == "platform_admin" and not t.evaluation]
 
     @app.get("/v1/documents")
     def documents(who: Who, p: P, shop: str | None = None):

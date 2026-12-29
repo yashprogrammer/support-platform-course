@@ -74,7 +74,7 @@ class Mailer(Outside):
         """Runs from the queue. An error brings the note back, and after five
         tries it is parked, which sets off an alarm. A second try cannot send the
         email twice: Resend remembers the note's number for a day."""
-        if not (self.key and self.to):
+        if not (self.key and self.to) or TENANTS[note["tenant"]].evaluation:
             return log.info("email is off, not sent: %s", note["kind"])
         subject, text = (part.format(**note["facts"]) for part in TEXTS[note["kind"]])
         shop = TENANTS[note["tenant"]].name

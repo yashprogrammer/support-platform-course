@@ -9,6 +9,7 @@ cause trouble on purpose. This costs a few cents of OpenAI use.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import random
 import re
@@ -471,6 +472,110 @@ def the_same_message_sent_twice():
     late = p.post("/v1/chat", message="How long does delivery take?", send_id=mark).json()["run_id"]
     assert runs == {late}, [(r.status_code, r.text) for r in got]
     return "sent five times, one run"
+
+
+@check
+def many_customers_at_once():
+    people, asked = [Person(n, s) for n in ("chen", "fatima", "isabella") for s in (URBAN, EVERYDAY)] * 2, time.time()
+
+    def one(p):
+        mine = Person.__new__(Person)
+        mine.__dict__ = {**p.__dict__, "chat": None}
+        return mine.say(f"How long does delivery take? ({uuid.uuid4().hex[:4]})")
+    with ThreadPoolExecutor(12) as pool:
+        done = list(pool.map(one, people))
+    assert all(r["status"] == "done" and "day" in r["reply"] for r in done), [r["reply"][:80] for r in done]
+    return f"{len(done)} questions at the same time, all answered within {time.time() - asked:.0f} s, {len(BUSY)} busy answers asked again"
+
+
+class ShortLife:
+    """AWS kills a function that runs too long. Give one only a few seconds, and
+    it dies in the middle of its work, like in a power cut."""
+
+    def __init__(self, function: str, seconds: int):
+        self.name, self.seconds, self.aws = f"{NAME}-{function}", seconds, boto3.client("lambda")
+
+    def _set(self, seconds: int) -> None:
+        self.aws.update_function_configuration(FunctionName=self.name, Timeout=seconds)
+        self.aws.get_waiter("function_updated_v2").wait(FunctionName=self.name, WaiterConfig={"Delay": 1})
+
+    def __enter__(self):
+        self.before = self.aws.get_function_configuration(FunctionName=self.name)["Timeout"]
+        self.since = int(time.time() * 1000)
+        self._set(self.seconds)
+        return self
+
+    def __exit__(self, *_):
+        self._set(self.before)
+
+    def wait_for_the_kill(self) -> None:
+        for _ in range(45):
+            if boto3.client("logs").filter_log_events(logGroupName=f"/aws/lambda/{self.name}", startTime=self.since,
+                                                      filterPattern='"Status: timeout"')["events"]:
+                return
+            time.sleep(1)
+        raise AssertionError("nothing was killed")
+
+
+@check
+def a_worker_is_killed_in_the_middle_of_a_refund():
+    p = Person("isabella")
+    order = p.orders()[0]
+    r = p.say(f"I want to return order {order['id']}. I changed my mind.")
+    assert r["status"] == "waiting_confirmation", r
+    with ShortLife("runs", 7) as short:
+        p.post(f"/v1/runs/{r['id']}/confirm", yes=True)
+        short.wait_for_the_kill()
+    start = time.time()
+    r = p.wait(r["id"], 240)
+    refund = paid(order["id"])
+    assert "Picking up where we left off" in r["steps"] and bank_calls(refund) == 1, r
+    return f"{order['total']}: another worker finished the chat {time.time() - start:.0f} s after the kill, one refund"
+
+
+@check
+def a_message_that_always_fails_is_put_aside():
+    sqs = boto3.client("sqs")
+    url, dead = (sqs.get_queue_url(QueueName=f"{NAME}-events{x}")["QueueUrl"] for x in ("", "-dead"))
+    mark = f"drill-{uuid.uuid4().hex[:8]}"
+    sqs.send_message(QueueUrl=url, MessageBody=json.dumps({"type": "approved", "tenant": URBAN, "id": mark}))
+    start = time.time()
+    while time.time() - start < 420:
+        for m in sqs.receive_message(QueueUrl=dead, WaitTimeSeconds=10, VisibilityTimeout=0).get("Messages", []):
+            if mark not in m["Body"]:
+                continue
+            took = time.time() - start
+            for _ in range(30):
+                alarms = boto3.client("cloudwatch").describe_alarms(AlarmNames=[f"{NAME}: messages that keep failing"])
+                if alarms["MetricAlarms"][0]["StateValue"] == "ALARM":
+                    found = sqs.receive_message(QueueUrl=dead, WaitTimeSeconds=5, VisibilityTimeout=20)["Messages"]
+                    for x in found:
+                        if "drill-" in x["Body"]:                       # only our own drill messages
+                            sqs.delete_message(QueueUrl=dead, ReceiptHandle=x["ReceiptHandle"])
+                    return f"put aside after {took:.0f} s and five tries, alarm on {time.time() - start:.0f} s after sending"
+                time.sleep(10)
+            raise AssertionError("put aside, but no alarm")
+        time.sleep(5)
+    raise AssertionError("still in the queue")
+
+
+@check
+def an_alarm_reaches_a_person():
+    """Sets off one alarm by hand. It sends one real email and turns itself off within a minute or two."""
+    cw = boto3.client("cloudwatch")
+    listening = boto3.client("sns").list_subscriptions_by_topic(TopicArn=STACK["AlarmTopic"])["Subscriptions"]
+    assert any(s["SubscriptionArn"].startswith("arn:") for s in listening), "nobody has confirmed the alarm emails"
+    quiet = [a["AlarmName"] for a in cw.describe_alarms(AlarmNamePrefix=f"{NAME}: ")["MetricAlarms"] if a["StateValue"] != "ALARM"]
+    assert quiet, "every alarm is red already"                  # a red alarm sends nothing when it turns red again
+    name, start = quiet[0], datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=2)
+    cw.set_alarm_state(AlarmName=name, StateValue="ALARM", StateReason="Test alarm. Nothing is broken.")
+    for _ in range(15):
+        time.sleep(2)
+        if done := cw.describe_alarm_history(AlarmName=name, HistoryItemType="Action", StartDate=start,
+                                             EndDate=start + datetime.timedelta(minutes=5))["AlarmHistoryItems"]:
+            assert done[0]["HistorySummary"].startswith("Successfully"), done[0]["HistoryData"]
+            return f"AWS accepted the alarm email for “{name.split(': ')[1]}”"
+    raise AssertionError("the alarm did nothing")
 
 
 @check

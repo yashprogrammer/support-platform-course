@@ -34,6 +34,7 @@ from ..core import keys
 from ..core.clock import now
 from ..core.config import Settings
 from ..core.ports import Put, Table
+from ..core.tenants import TENANTS
 from ..core.text import plain
 
 log = logging.getLogger(__name__)
@@ -173,6 +174,8 @@ class ModelGateway:
                 used, cached = usage.get("total_tokens") or guess, (usage.get("input_token_details") or {}).get("cache_read") or 0
                 self._note(who, route, name, used, cached, time.monotonic() - start, errors,
                            usage.get("output_tokens") or 0)
+                if who.tenant in TENANTS and TENANTS[who.tenant].evaluation:
+                    self._keep(who, messages)
                 return reply.model_copy(update={
                     "content": plain(reply.content), "tool_calls": plain(reply.tool_calls)})
             raise NoModel("; ".join(errors))
@@ -186,6 +189,14 @@ class ModelGateway:
             "pk": keys.run(who.tenant, who.run_id or "none"), "sk": f"MODEL#{keys.new_id('m')}",
             "route": route, "model": name, "tokens": used, "cached": cached, "written": written, "seconds": round(seconds, 3),
             "skipped": errors, "at": now()}, force=True))
+
+    def _keep(self, who: Scope, messages: list[BaseMessage]) -> None:
+        """Only for the evaluation shop: what the model read, word for word. The
+        evaluation proves with it that no private data was sent."""
+        text = "\n".join(f"{m.content} {getattr(m, 'tool_calls', '')}" for m in messages)
+        for i in range(0, len(text), 90_000):                     # a DynamoDB item has a size limit
+            self.table.write(Put({"pk": keys.run(who.tenant, who.run_id or "none"), "sk": f"PROMPT#{keys.new_id('p')}",
+                                  "text": text[max(0, i - 200):i + 90_000]}, force=True))    # overlap: a cut hides nothing
 
 
 class GatewayModel(BaseChatModel):

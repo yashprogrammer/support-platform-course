@@ -47,6 +47,8 @@ uv run --group evals python evals/score.py evals/results/<date>-my-run.json     
 uv run --group evals python evals/score.py evals/results/<date>-my-run.json --judge none     # only the free part
 ```
 
+To score the app that runs on AWS, use `scripts/evaluate_live.py` for the first step. It sends the situations to a shop of their own on AWS and stops at the budget you give it.
+
 ## The oracle
 
 By default the evaluation runs with an **oracle**: a stand-in for the model that reads the answer key. It tests the platform and the evaluation, **not the quality of an AI model**. The evaluation also checks itself: when the oracle skips a change or uses a wrong value, the evaluation has to fail.

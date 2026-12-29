@@ -1,0 +1,38 @@
+# After the checks have passed on main, put the new code on AWS. GitHub gets AWS keys for
+# one hour, only for this repository and only for main. Nothing secret is stored in GitHub.
+# Set these under Settings → Variables: AWS_ROLE (DeployerRole in the stack's outputs),
+# AWS_REGION and EMAIL_TO. Without AWS_ROLE this does nothing.
+name: deploy
+on:
+  workflow_run:
+    workflows: [check]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write           # lets GitHub prove who it is
+
+concurrency: deploy         # one at a time
+
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && vars.AWS_ROLE != ''
+    runs-on: ubuntu-24.04-arm                  # the same kind of processor as our Lambda functions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: uv sync --extra aws
+      - run: uv run python scripts/aws.py release
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          EMAIL_TO: ${{ vars.EMAIL_TO }}

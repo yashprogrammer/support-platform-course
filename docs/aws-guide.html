@@ -102,6 +102,17 @@ const GUIDES = [
   {t: "Run the checks", why: "reset loads fresh demo data. Then every use case runs through the public address.",
    c: ["uv run python scripts/aws.py reset", "uv run python scripts/aws_check.py"], see: "Every line starts with “ok”. This takes about 12 minutes and holds about 30 real chats with your AI key."},
   COST, {...DOWN, help: [...DOWN.help, ["One bucket is still there", "The audit bucket is locked for one day. Delete it in the S3 console tomorrow."]]}]},
+{n: "20", name: "Launch", goal: "Releases without a laptop, alarms that reach you, proof that it holds.", steps: [
+  SIGN_IN, ACCOUNT, INSTALL,
+  {t: "Say who gets the alarms", why: "Write EMAIL_TO=your address into .env.", see: "Nothing yet."},
+  {t: "Deploy", c: ["uv run python scripts/aws.py deploy"], see: "The address of your platform, and an email from AWS."},
+  {t: "Confirm the email", why: "Click “Confirm subscription” in it.", see: "“Subscription confirmed!” Without this click no alarm ever reaches you."},
+  {t: "All use cases, one crash, one attack", c: ["uv run python scripts/aws.py reset", "uv run python scripts/aws_check.py"],
+   see: "Every line starts with “ok”. One of them kills a worker in the middle of a refund, another one sets off a real alarm. Allow about 15 minutes."},
+  {t: "Many customers at once", c: ["uv run python scripts/load_test.py 12"], see: "How many got an answer, and how long half of them and 95% of them waited."},
+  {t: "Release from GitHub", why: "Put your own copy on GitHub. Write GITHUB_REPO=owner/name into .env and deploy once more. In GitHub, under Settings → Variables, set AWS_ROLE (DeployerRole in infra/outputs.json), AWS_REGION and EMAIL_TO.",
+   see: "Push a change to main. After the checks, the job “deploy” runs. No AWS key is stored in GitHub."},
+  COST, {...DOWN, help: [...DOWN.help, ["One bucket is still there", "The audit bucket is locked for one day. Delete it in the S3 console tomorrow."]]}]},
 ];
 const $ = id => document.getElementById(id), el = (tag, cls, text) => Object.assign(document.createElement(tag), {className: cls || "", textContent: text ?? ""});
 const store = {get: (k, d) => { try { return JSON.parse(localStorage.getItem("kna-" + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("kna-" + k, JSON.stringify(v)); } catch { /* private window */ } }};

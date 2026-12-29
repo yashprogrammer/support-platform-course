@@ -14,6 +14,8 @@ from aws_cdk import aws_apigatewayv2 as apigw
 from aws_cdk import aws_apigatewayv2_authorizers as authorizers
 from aws_cdk import aws_apigatewayv2_integrations as integrations
 from aws_cdk import aws_budgets as budgets
+from aws_cdk import aws_cloudwatch as cw
+from aws_cdk import aws_cloudwatch_actions as cw_actions
 from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_dynamodb as ddb
 from aws_cdk import aws_ecr_assets as ecr_assets
@@ -39,6 +41,7 @@ SECRETS = f"/{NAME}/"
 class SupportPlatform(cdk.Stack):
     def __init__(self, scope: Construct, name: str, *,
                  model: str, decision_model: str, login_name: str,
+                 crash_at: str, github: str,
                  budget_usd: int, alarm_email: str, **kw):
         super().__init__(scope, name, **kw)
         gone = {"removal_policy": RemovalPolicy.DESTROY}
@@ -112,7 +115,7 @@ class SupportPlatform(cdk.Stack):
         shared["COURIER_MCP_URL"] = f"{courier_url.url}mcp"
 
         api = function("api", 1024, 29, shared)
-        runs = function("runs", 2048, 300, shared)
+        runs = function("runs", 2048, 300, {**shared, **({"CRASH_AT": crash_at} if crash_at else {})})
         payments, events = function("payments", 768, 30, shared), function("events", 768, 30, shared)
         stream = function("stream", 512, 30, {**shared, "AUDIT_BUCKET": audit.bucket_name})
         minute = function("minute", 512, 50, shared)
@@ -207,13 +210,32 @@ class SupportPlatform(cdk.Stack):
                      "/config.json"):                                                       # the pages themselves
             web.add_routes(path=path, integration=to_api, methods=[apigw.HttpMethod.GET])
 
-        # ------------------------------------------------------------ budget
+        # ------------------------------------------------------------ alarms and budget
         topic = sns.Topic(self, "Alarms", topic_name=f"{NAME}-alarms", enforce_ssl=True)
+        # AWS sends these itself, not our email code: an alarm must not need the thing it watches.
         if alarm_email:                                                # AWS first asks this address to agree
             topic.add_subscription(subscriptions.EmailSubscription(alarm_email))
 
+        def alarm(name: str, metric: cw.IMetric, over: float, minutes: int = 1) -> None:
+            cw.Alarm(self, name, alarm_name=f"{NAME}: {name}", metric=metric, threshold=over, evaluation_periods=minutes,
+                     comparison_operator=cw.ComparisonOperator.GREATER_THAN_THRESHOLD,
+                     treat_missing_data=cw.TreatMissingData.NOT_BREACHING).add_alarm_action(cw_actions.SnsAction(topic))
+        minute1 = {"period": Duration.minutes(1)}
+        parked = {f"d{i}": q.metric_approximate_number_of_messages_visible(**minute1, statistic="Maximum")
+                  for i, q in enumerate(dead.values())}
+        alarm("messages that keep failing", cw.MathExpression(expression="+".join(parked), using_metrics=parked, **minute1), 0)
+        alarm("a worker crashed", runs.metric_errors(**minute1), 0)
+        alarm("the API fails", web.metric_server_error(**minute1, statistic="Sum"), 0)
+        alarm("customers wait too long", queues["runs"].metric_approximate_age_of_oldest_message(**minute1), 420)
+        # The chat stays polite when the AI provider is down: every customer is handed to a person.
+        # Nothing looks broken from outside, so watch for the failed calls themselves.
+        refused = logs.MetricFilter(
+            self, "AiFailures", log_group=runs.log_group, metric_namespace=NAME, metric_name="AiCallsFailed",
+            filter_pattern=logs.FilterPattern.any_term("check intake failed", "model openai:", "model groq:"))
+        alarm("the AI provider fails", refused.metric(statistic="Sum", period=Duration.minutes(5)), 2)
+        alarm("out of machines", lam.Function.metric_all_throttles(**minute1), 0)
         # A topic with its own rules forgets the standard ones, so name everyone who may send.
-        for service in ("budgets",):
+        for service in ("cloudwatch", "budgets"):
             topic.add_to_resource_policy(iam.PolicyStatement(
                 actions=["sns:Publish"], resources=[topic.topic_arn], principals=[iam.ServicePrincipal(f"{service}.amazonaws.com")],
                 conditions={"StringEquals": {"aws:SourceAccount": self.account}}))
@@ -225,6 +247,19 @@ class SupportPlatform(cdk.Stack):
                 notification=budgets.CfnBudget.NotificationProperty(
                     comparison_operator="GREATER_THAN", notification_type="ACTUAL", threshold=50),
                 subscribers=[budgets.CfnBudget.SubscriberProperty(subscription_type="SNS", address=topic.topic_arn)])])
+
+        # ------------------------------------------------------------ deploying from GitHub
+        # GitHub proves which repository and branch is asking. No AWS key is stored there.
+        if github:
+            trust = iam.CfnOIDCProvider(self, "GitHub", url="https://token.actions.githubusercontent.com",
+                                        client_id_list=["sts.amazonaws.com"])
+            deployer = iam.Role(self, "Deployer", role_name=f"{NAME}-deployer", assumed_by=iam.WebIdentityPrincipal(
+                trust.attr_arn, {"StringEquals": {
+                    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                    "token.actions.githubusercontent.com:sub": f"repo:{github}:ref:refs/heads/main"}}))
+            deployer.add_to_policy(iam.PolicyStatement(        # CDK's own roles do the work
+                actions=["sts:AssumeRole"], resources=[f"arn:aws:iam::{self.account}:role/cdk-*"]))
+            cdk.CfnOutput(self, "DeployerRole", value=deployer.role_arn)
 
         for key, value in {"VectorsBucket": vector_bucket, "FilesBucket": files.bucket_name,
                            "Site": web.api_endpoint, "Pool": pool.user_pool_id, "Client": client.user_pool_client_id,
@@ -238,6 +273,7 @@ app = cdk.App()
 SupportPlatform(app, f"{NAME}-app", budget_usd=20, alarm_email=os.getenv("PLATFORM_ALARM_EMAIL", ""),
                 model=os.environ["PLATFORM_MODEL"], decision_model=os.environ["PLATFORM_DECISION_MODEL"],
                 login_name=os.environ["PLATFORM_LOGIN_NAME"],
+                crash_at=os.getenv("PLATFORM_CRASH_AT", ""), github=os.getenv("PLATFORM_GITHUB", ""),
                 env=cdk.Environment(account=os.environ["CDK_DEFAULT_ACCOUNT"], region=os.environ["CDK_DEFAULT_REGION"]))
 cdk.Tags.of(app).add("project", NAME)
 app.synth()

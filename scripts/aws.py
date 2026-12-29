@@ -2,6 +2,7 @@
 
     export AWS_PROFILE=support-platform
     uv run python scripts/aws.py deploy     # build and deploy everything, then load both shops
+    uv run python scripts/aws.py release    # only the code: this is what GitHub runs
     uv run python scripts/aws.py reset      # empty the table and load both shops again
     uv run python scripts/aws.py cost       # what this month has cost so far
     uv run python scripts/aws.py down       # remove everything
@@ -46,7 +47,7 @@ def account() -> tuple[str, str]:
 
 
 def setting(key: str) -> str:
-    """From .env, or from the environment."""
+    """From .env on a laptop, from the environment in GitHub."""
     return dotenv_values(ROOT / ".env").get(key) or os.getenv(key) or ""
 
 
@@ -68,13 +69,14 @@ def save_secrets() -> None:
         ssm.put_parameter(Name=f"/{NAME}/{key}", Value=secrets.token_urlsafe(48), Type="SecureString")
 
 
-def cdk(command: str, *more: str) -> None:
+def cdk(command: str, *more: str, crash_at: str = "") -> None:
     who, region = account()
     sh("npx", "--yes", "aws-cdk@2", command, *more, "--app", "uv run --group infra python infra/app.py",
        "--output", "infra/cdk.out", CDK_DEFAULT_ACCOUNT=who, CDK_DEFAULT_REGION=region,
        PLATFORM_MODEL=MODEL, PLATFORM_DECISION_MODEL=DECISIONS,
        PLATFORM_LOGIN_NAME="shop-support-" + hashlib.sha256((who + NAME.removeprefix("support-platform")).encode()).hexdigest()[:8],
        BUILDX_NO_DEFAULT_ATTESTATIONS="1",
+       PLATFORM_CRASH_AT=crash_at, PLATFORM_GITHUB=setting("GITHUB_REPO"),
        PLATFORM_ALARM_EMAIL=setting("EMAIL_TO"), JSII_SILENCE_WARNING_END_OF_LIFE_NODE_VERSION="1")
 
 
@@ -84,6 +86,11 @@ def deploy() -> None:
     sh("npx", "--yes", "aws-cdk@2", "bootstrap", f"aws://{who}/{region}", "--app", "")
     cdk("deploy", "--require-approval", "never", "--outputs-file", str(OUT))
     finish()
+
+
+def release() -> None:
+    """New code for a platform that already runs. Secrets, shops and logins stay as they are."""
+    cdk("deploy", "--require-approval", "never", "--outputs-file", str(OUT))
 
 
 def finish() -> None:
@@ -174,7 +181,7 @@ def down() -> None:
 
 
 if __name__ == "__main__":
-    commands = {"deploy": deploy, "finish": finish, "reset": reset, "cost": cost, "down": down}
+    commands = {"deploy": deploy, "release": release, "finish": finish, "reset": reset, "cost": cost, "down": down}
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
     commands[sys.argv[1]]()

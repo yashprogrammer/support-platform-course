@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `19-aws-agents`.** Its guide is [docs/steps/19-aws-agents.md](docs/steps/19-aws-agents.md).
+> **You are looking at branch `20-aws-launch`.** Its guide is [docs/steps/20-aws-launch.md](docs/steps/20-aws-launch.md).
 
 <details>
   <summary>Table of contents</summary>

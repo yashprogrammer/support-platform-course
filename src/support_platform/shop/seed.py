@@ -59,6 +59,7 @@ def load(table: Table, search: Search | None = None, tenants=("everyday-store", 
     second = second_shop(db)
     shops = {"everyday-store": (db["users"].values(), [(o, None) for o in db["orders"].values()]),
              "urban-nest": second}
+    shops["evaluation"] = shops["everyday-store"]        # loaded only by scripts/evaluate_live.py
     counts = {}
     for tenant in tenants:
         users, orders = shops[tenant]
