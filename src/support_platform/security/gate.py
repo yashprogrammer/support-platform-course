@@ -1,0 +1,72 @@
+"""The policy gate: Cedar decides allow or deny, outside the agents.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cedarpy
+
+from ..core.config import ROOT
+
+AGENTS = {
+    "supervisor": [],
+    "order_agent": ["specialists", "order-readers"],
+    "refund_agent": ["specialists", "order-readers"],
+    "knowledge_agent": ["specialists"],
+}
+ACTIONS = {
+    "search_help": [],
+    "get_my_profile": ["ReadShop"], "get_order_details": ["ReadShop"],
+    "get_product_details": ["ReadShop"], "find_products": ["ReadShop"],
+    "track_parcel": ["ReadShop"], "calculate": ["ReadShop"],
+    "modify_pending_order_items": ["ChangePending"],
+    "modify_pending_order_payment": ["ChangePending"],
+    "modify_pending_order_address": ["ChangePending"],
+    "modify_user_address": ["ChangePending"],
+    "cancel_pending_order": ["SendMoneyBack"],
+    "return_delivered_order_items": ["SendMoneyBack", "AfterDelivery"],
+    "exchange_delivered_order_items": ["SendMoneyBack", "AfterDelivery"],
+}
+WHY = {
+    "refund-limit": "This refund is above the shop's limit.",
+    "safety-limit": "This refund is unusually large.",
+    "return-window": "The return window for this order has closed.",
+    "only-the-owner": "That belongs to someone else.",
+    "switched-off-agent": "This agent has been switched off.",
+}
+
+
+@dataclass(frozen=True)
+class Ruling:
+    allowed: bool
+    rule: str = ""              # the Cedar rule that decided
+    reason: str = ""
+
+
+def _entity(kind: str, name: str, groups: list[tuple[str, str]] = ()) -> dict:
+    return {"uid": {"type": kind, "id": name}, "attrs": {},
+            "parents": [{"type": k, "id": n} for k, n in groups]}
+
+
+class PolicyGate:
+    def __init__(self, folder=ROOT / "src" / "support_platform" / "security" / "policies"):
+        self.text = "\n".join(p.read_text() for p in sorted(folder.glob("*.cedar")))
+        self.entities = [_entity("Agent", a, [("AgentGroup", g) for g in gs])
+                         for a, gs in AGENTS.items()]
+        self.entities += [_entity("Action", a, [("Action", g) for g in gs])
+                          for a, gs in ACTIONS.items()]
+
+    def decide(self, *, agent: str, tool: str, tenant: str, **context) -> Ruling:
+        facts = {"agent_disabled": False, "user": "",
+                 "refunded_today_cents": 0, **{k: v for k, v in context.items() if v is not None}}
+        answer = cedarpy.is_authorized(
+            {"principal": f'Agent::"{agent}"', "action": f'Action::"{tool}"',
+             "resource": f'Shop::"{tenant}"', "context": facts}, self.text, self.entities)
+        d = answer.diagnostics
+        rules = [d.id_annotations_by_reason.get(r) or r for r in d.reasons]
+        if d.errors:                                 # a broken rule never opens the gate
+            return Ruling(False, "policy-error", "The policy could not be checked.")
+        if answer.allowed:
+            return Ruling(True, rules[0] if rules else "")
+        rule = rules[0] if rules else "not-permitted"
+        return Ruling(False, rule, WHY.get(rule, f"{agent} is not allowed to use {tool}."))

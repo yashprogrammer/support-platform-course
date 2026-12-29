@@ -133,10 +133,6 @@ def tasks() -> list[Task]:
         i = raw["user_scenario"]["instructions"]
         about = " ".join(i[k] for k in ("reason_for_call", "known_info", "task_instructions") if i.get(k))
         actions = [tidy(a["name"], a["arguments"]) for a in raw["evaluation_criteria"]["actions"] if a["name"] in WRITES]
-        for a in actions:
-            if a["name"] == "return_delivered_order_items":              # here the agent also chooses the amount
-                price = {i["item_id"]: i["price"] for i in db["orders"][a["args"]["order_id"]]["items"]}
-                a["args"]["amount"] = round(sum(price[i] for i in a["args"]["item_ids"]), 2)
         if raw["id"] not in held:
             user_id = _customer(raw, db["users"], db["orders"])
             text = first_person(about)

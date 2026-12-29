@@ -1,5 +1,5 @@
-"""The shops on the platform. Their limits are written in policy.md, which the
-agents read as part of their instructions."""
+"""The shops on the platform. Money limits are NOT here: they are hard rules,
+so they live in Cedar (policies/*.cedar), where no agent can reach them."""
 from __future__ import annotations
 
 from dataclasses import dataclass

@@ -18,7 +18,7 @@ from ..core.ports import Put, Table
 from ..knowledge.search import Search
 
 DEMO_CUSTOMER = "chen_silva_7485"
-STAFF = {}
+STAFF = {"ada": "admin"}
 # Days since delivery for the demo customer at Urban Nest, by order size.
 DEMO_DAYS = {46.0: 5, 241.06: 10, 1635.75: 12, 4293.43: 45}
 

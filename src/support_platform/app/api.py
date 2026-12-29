@@ -6,6 +6,8 @@
     GET  /v1/me                       who is signed in
     GET  /v1/conversations[/{id}]     your chats
     GET  /v1/orders, /v1/gift-cards   your orders, your gift card balance
+    GET  /v1/agents, POST /v1/agents/{name}    switch an agent on or off in your shop (admin)
+    GET  /v1/people, POST /v1/people[/{id}]    logins of your shop     (admin)
 
 The agents run inside the request, so POST /v1/chat answers when they are done.
 Tenant and user always come
@@ -32,7 +34,9 @@ from ..agents.runs import Busy
 from ..core import keys
 from ..core.ratelimit import TokenBucket
 from ..core.tenants import TENANTS
+from ..security.gate import AGENTS
 from ..security.identity import NotAllowed, Principal
+from ..security.switches import is_off, turn
 from ..shop.seed import DEMO_CUSTOMER, STAFF, load
 from ..shop.shop import NotPossible, cents, usd
 from .platform import Platform, build
@@ -91,6 +95,7 @@ def signed_in(request: Request, p: P, authorization: Annotated[str, Header()] = 
         who = p.identity.login(authorization.removeprefix("Bearer ").strip())
     except NotAllowed as e:
         raise HTTPException(401, "Please sign in.") from e
+    who = p.people.check(who)
     if not request.app.state.limit.allow(f"{who.tenant}/{who.user_id}"):
         raise HTTPException(429, "Too many requests. Please slow down.")
     return who
@@ -103,6 +108,20 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: str | None = None
     send_id: str | None = Field(None, min_length=8, max_length=64)     # the page's own number for this message
+
+
+class SwitchIn(BaseModel):
+    enabled: bool
+
+
+class NewPersonIn(BaseModel):
+    name: str = Field(max_length=20)
+    role: str
+
+
+class PersonIn(BaseModel):
+    role: str | None = None
+    active: bool | None = None
 
 
 def routes(app: FastAPI) -> None:
@@ -198,6 +217,40 @@ def routes(app: FastAPI) -> None:
                  "total": usd(sum(cents(i["price"]) for i in o["items"])), "delivered_at": o.get("delivered_at")}
                 for o in sorted(found, key=lambda o: -o["placed_at"])]
 
+    # ------------------------------------------------------------ admin
+    @app.get("/v1/people")
+    def people(who: Who, p: P):
+        return p.people.list(who)
+
+    @app.post("/v1/people", status_code=201)
+    def add_person(body: NewPersonIn, who: Who, p: P):
+        return p.people.add(who, body.name, body.role)
+
+    @app.post("/v1/people/{user_id}")
+    def change_person(user_id: str, body: PersonIn, who: Who, p: P):
+        if body.role is not None:
+            p.people.set_role(who, user_id, body.role)
+        if body.active is not None:
+            p.people.set_active(who, user_id, body.active)
+        return {"ok": True}
+
+    @app.get("/v1/agents")
+    def agents(who: Who, p: P):
+        if who.role != "admin":
+            raise NotAllowed("Only an admin can do this.")
+        return [{"agent": a, "enabled": not is_off(p.storage.table, who.tenant, a)} for a in AGENTS]
+
+    @app.post("/v1/agents/{name}")
+    def switch(name: str, body: SwitchIn, who: Who, p: P):
+        """The off switch, for the admin's own shop only. It works at the
+        agent's next step."""
+        if who.role != "admin":
+            raise NotAllowed("Only an admin can do this.")
+        if name not in AGENTS:
+            raise HTTPException(404, "No such agent")
+        turn(p.storage.table, who.tenant, name, on=body.enabled)
+        return {"agent": name, "enabled": body.enabled}
+
     # ------------------------------------------------------------ health and pages
     @app.get("/healthz")
     def healthz():
@@ -237,6 +290,10 @@ def routes(app: FastAPI) -> None:
     @app.get("/", response_class=HTMLResponse)
     def chat_page():
         return page("chat")
+
+    @app.get("/admin", response_class=HTMLResponse)
+    def admin_page():
+        return page("admin")
 
     @app.get("/signin.js")
     def signin_script():

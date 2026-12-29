@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `06-api-and-login`.** Its guide is [docs/steps/06-api-and-login.md](docs/steps/06-api-and-login.md).
+> **You are looking at branch `07-hard-limits`.** Its guide is [docs/steps/07-hard-limits.md](docs/steps/07-hard-limits.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -97,7 +97,7 @@ The app is in `src/support_platform/`. Each folder has one job:
 | `shop/` | Orders and refunds |
 | `knowledge/` | The help articles: search them, name the source |
 | `integrations/` | Another company's service: the courier |
-| `security/` | Who you are |
+| `security/` | Who you are and what you may do |
 | `adapters/` | The database: SQLite |
 | `core/` | What every other folder needs: settings, tracing and more |
 | `evals/` | Measures how good the agents are |

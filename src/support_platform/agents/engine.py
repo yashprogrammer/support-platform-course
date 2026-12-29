@@ -13,6 +13,7 @@ from ..core.tracing import traced
 from ..knowledge import citations
 from ..knowledge.search import Search
 from ..security.identity import Handoff, Identity
+from ..security.switches import AgentOff
 from .agents import Acting, Team
 from .runs import Runs
 
@@ -31,6 +32,9 @@ class Engine:
         log.info("message from %s: %s", run["user_id"], run["input"])
         try:
             return self._advance(run)
+        except AgentOff as e:
+            log.warning("run %s: %s is switched off", run_id, e)
+            return self._finish(run, "This service is switched off at the moment. Please try again later.")
         except Exception:
             log.exception("run %s failed", run_id)
             return self._finish(run, SORRY)

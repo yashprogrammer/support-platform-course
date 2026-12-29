@@ -102,7 +102,6 @@ class FakeSupportModel(BaseChatModel):
         named = [i for i in order["items"] if i["name"].lower().rstrip("s") in said.lower()]
         card = re.search(r"gift_card_\d+", said)
         return "return_delivered_order_items", {
-            "amount": round(sum(i["price"] for i in named or order["items"]), 2),
             "order_id": oid, "item_ids": [i["item_id"] for i in named or order["items"]],
             "payment_method_id": card.group(0) if card else order["payment_history"][0]["payment_method_id"]}
 

@@ -3,6 +3,7 @@
 | File | What it measures |
 |---|---|
 | `test_situations.py` | **A. Support situations** from τ²-bench. Were the right tools called with the exact values, and is the account right afterwards? |
+| `test_own_questions.py` | Our own 19 situations: the refund limit (7), isolation (6), return window (6) |
 | `test_parts.py` | **B. Part scores:** search with 52 questions |
 
 ```bash

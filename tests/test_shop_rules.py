@@ -6,9 +6,11 @@ import pytest
 
 from support_platform.agents.toolgate import calculate
 from support_platform.core.config import ROOT
+from support_platform.security.gate import PolicyGate
 from support_platform.shop.shop import NotPossible, plan
 
 DB = json.loads((ROOT / "data" / "tau2" / "db.json").read_text())
+GATE = PolicyGate()
 
 
 def pick(status, items=2, gift=None):
@@ -79,3 +81,46 @@ def test_only_arithmetic():
         with pytest.raises(NotPossible):
             calculate(bad)
 
+
+# ---------------------------------------------------------------- Cedar
+def rule(tool="return_delivered_order_items", agent="refund_agent", tenant="urban-nest", **kw):
+    r = GATE.decide(agent=agent, tool=tool, tenant=tenant, **{"user": "u", "owner": "u", **kw})
+    return True if r.allowed else r.rule
+
+
+@pytest.mark.parametrize("cents,today,expected", [
+    (20_000, 0, True), (20_001, 0, "refund-limit"), (15_000, 5_000, True), (15_000, 5_001, "refund-limit"),
+    (0, 90_000, True)])
+def test_the_refund_limit_to_the_cent(cents, today, expected):
+    assert rule(refund_cents=cents, refunded_today_cents=today) == expected
+
+
+def test_the_return_window():
+    assert rule(refund_cents=100, days_since_delivery=30) is True
+    assert rule(refund_cents=100, days_since_delivery=31) == "return-window"
+
+
+def test_the_first_shop_keeps_the_original_rules():
+    assert rule(tenant="everyday-store", refund_cents=477_775, days_since_delivery=400) is True
+
+
+@pytest.mark.parametrize("cents,today,ok", [
+    (500_000, 0, True), (500_001, 0, False), (400_000, 600_000, True), (400_000, 600_001, False)])
+@pytest.mark.parametrize("tenant", ["everyday-store", "a-new-shop-without-rules"])
+def test_every_shop_has_a_safety_limit(tenant, cents, today, ok):
+    facts = {"tenant": tenant, "refund_cents": cents, "refunded_today_cents": today}
+    assert rule(**facts) == (True if ok else "safety-limit")
+
+
+@pytest.mark.parametrize("agent,tool,ok", [
+    ("knowledge_agent", "cancel_pending_order", False), ("knowledge_agent", "get_order_details", False),
+    ("order_agent", "return_delivered_order_items", False), ("order_agent", "modify_user_address", True),
+    ("supervisor", "cancel_pending_order", False), ("refund_agent", "modify_user_address", False),
+    ("made_up_agent", "search_help", False)])
+def test_each_agent_has_only_its_own_tools(agent, tool, ok):
+    assert (rule(tool, agent) is True) == ok
+
+
+def test_owner_and_kill_switch():
+    assert rule(owner="someone") == "only-the-owner"
+    assert rule(agent_disabled=True) == "switched-off-agent"

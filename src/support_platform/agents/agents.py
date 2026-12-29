@@ -6,7 +6,7 @@
 
 An agent is a prompt plus a short list of tools. It holds a signed handoff
 that names it, the customer and the run, and it passes that to the tool gate
-with every call. The gate does the work.
+with every call. The gate decides; the agent only asks.
 """
 from __future__ import annotations
 
@@ -16,13 +16,17 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
     ToolCallLimitMiddleware,
+    before_model,
     dynamic_prompt,
 )
 from langchain.tools import ToolRuntime, tool
 
 from ..ai.models import Models
+from ..core.journal import event
+from ..core.ports import Table
 from ..core.tenants import TENANTS
 from ..security.identity import Identity
+from ..security.switches import AgentOff, is_off
 from .toolgate import ToolGate
 
 
@@ -158,12 +162,11 @@ def shop_tools(gate: ToolGate) -> dict:
 
     @tool
     def return_delivered_order_items(order_id: str, item_ids: list[str], payment_method_id: str,
-                                     amount: float, runtime: ToolRuntime[Acting]) -> str:
+                                     runtime: ToolRuntime[Acting]) -> str:
         """Return items from a delivered order. Works once per order, so list all items.
-        amount: how much to refund, in dollars.
         payment_method_id: the id of the original one, or of a gift card on the account."""
         return go(runtime, "return_delivered_order_items", order_id=order_id, item_ids=item_ids,
-                  payment_method_id=payment_method_id, amount=amount)
+                  payment_method_id=payment_method_id)
 
     @tool
     def exchange_delivered_order_items(order_id: str, item_ids: list[str], new_item_ids: list[str],
@@ -195,8 +198,9 @@ TOOLSETS = {
 
 # ---------------------------------------------------------------- the team
 class Team:
-    def __init__(self, gate: ToolGate, models: Models, identity: Identity, checkpointer, tools: dict | None = None):
-        self.gate, self.models, self.identity = gate, models, identity
+    def __init__(self, gate: ToolGate, models: Models, identity: Identity, table: Table,
+                 checkpointer, tools: dict | None = None):
+        self.gate, self.models, self.identity, self.table = gate, models, identity, table
         self.tools = tools or shop_tools(gate)
         self.specialists = {name: self._agent(name, self._tools(name)) for name in TEAM}
         self.supervisor = self._agent("supervisor", self._supervisor_tools(), checkpointer)
@@ -207,6 +211,12 @@ class Team:
     def _agent(self, name: str, tools: list, checkpointer=None):
         boss = name == "supervisor"
 
+        @before_model
+        def switch(state, runtime) -> None:
+            who = self.identity.open_handoff(runtime.context.handoff)
+            if is_off(self.table, who.tenant, name):
+                raise AgentOff(name)
+
         @dynamic_prompt
         def prompt(request) -> str:
             who = self.identity.open_handoff(request.runtime.context.handoff)
@@ -216,7 +226,7 @@ class Team:
 
         return create_agent(
             self.models.model("supervisor" if boss else "specialist"), tools=tools, name=name,
-            middleware=[prompt, ModelCallLimitMiddleware(run_limit=16, exit_behavior="end"),
+            middleware=[switch, prompt, ModelCallLimitMiddleware(run_limit=16, exit_behavior="end"),
                         ToolCallLimitMiddleware(run_limit=24)],
             context_schema=Acting, checkpointer=checkpointer)
 
@@ -228,8 +238,14 @@ class Team:
                 acting = Acting(self.identity.sign_handoff(replace(me, agent=name)))
                 said = next((str(m.content) for m in reversed(runtime.state["messages"])
                              if m.type == "human"), "")
-                out = self.specialists[name].invoke(
-                    {"messages": [("user", f"The customer wrote: {said}\n\nYour task: {request}")]}, context=acting)
+                try:
+                    out = self.specialists[name].invoke(
+                        {"messages": [("user", f"The customer wrote: {said}\n\nYour task: {request}")]},
+                        context=acting)
+                except AgentOff:
+                    self.table.write(event(me.tenant, me.run_id, "handoff", f"{name} is switched off",
+                                           reason="agent_off"))
+                    return "UNAVAILABLE: this agent is switched off. Do not try again."
                 return str(out["messages"][-1].text)       # only the report comes back
             return delegate
 

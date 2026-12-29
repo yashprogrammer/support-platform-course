@@ -1,7 +1,7 @@
 """The only door to a tool. Agents hold a signed handoff and nothing else.
 
-A read:   identity → owner
-A change: identity → owner → plan → save
+A read:   identity → off switch → policy → owner
+A change: identity → off switch → plan from facts → policy → save
 """
 from __future__ import annotations
 
@@ -11,12 +11,14 @@ import logging
 import operator
 
 from ..core import keys
-from ..core.clock import now
+from ..core.clock import DAY, now
 from ..core.journal import event
 from ..core.ports import Conflict, Put, Table
 from ..integrations.courier import Courier, CourierDown
 from ..knowledge.search import Search
+from ..security.gate import ACTIONS, PolicyGate, Ruling
 from ..security.identity import Handoff, Identity, NotAllowed
+from ..security.switches import is_off
 from ..shop.shop import WRITES, NotPossible, Plan, plan
 
 log = logging.getLogger(__name__)
@@ -29,8 +31,9 @@ LABELS = {
 
 
 class ToolGate:
-    def __init__(self, table: Table, identity: Identity, search: Search, courier: Courier):
-        self.table, self.identity, self.search, self.courier = table, identity, search, courier
+    def __init__(self, table: Table, identity: Identity, policy: PolicyGate, search: Search, courier: Courier):
+        self.table, self.identity, self.policy = table, identity, policy
+        self.search, self.courier = search, courier
 
     # ------------------------------------------------------------ the door
     def call(self, token: str, tool: str, args: dict) -> str:
@@ -42,6 +45,9 @@ class ToolGate:
             args = {**args, "order_id": "#" + str(args["order_id"]).strip().lstrip("#")}
         self._event(who, "step", LABELS.get(tool, "Preparing a change"), tool=tool, agent=who.agent)
         try:
+            ruling = self._allowed(who, tool)
+            if not ruling.allowed:
+                return self._refuse(who, tool, args, ruling)
             result = self._change(who, tool, args) if tool in WRITES else self._read(who, tool, args)
         except NotPossible as e:
             result = f"NOT POSSIBLE: {e}"
@@ -56,6 +62,15 @@ class ToolGate:
         if not run or run["user_id"] != who.user_id:
             raise NotAllowed("this run belongs to someone else")
 
+    def _allowed(self, who: Handoff, tool: str, **context) -> Ruling:
+        if tool not in ACTIONS:
+            return Ruling(False, "unknown-tool", f"There is no tool called {tool}.")
+        return self.policy.decide(agent=who.agent, tool=tool, tenant=who.tenant, user=who.user_id,
+                                  agent_disabled=is_off(self.table, who.tenant, who.agent), **context)
+
+    def _refuse(self, who: Handoff, tool: str, args: dict, ruling: Ruling) -> str:
+        self._event(who, "denied", ruling.reason, tool=tool, rule=ruling.rule)
+        return f"DENIED: {ruling.reason} Do not try another way."
 
     # ------------------------------------------------------------ reading
     def _get(self, who: Handoff, sk: str) -> dict | None:
@@ -68,7 +83,9 @@ class ToolGate:
         order = self._get(who, f"ORDER#{order_id}")
         if order is None:
             raise NotPossible(f"Order {order_id} was not found on this account.")
-        if order["user_id"] != who.user_id:
+        ruling = self._allowed(who, tool, owner=order["user_id"])
+        if not ruling.allowed:
+            self._refuse(who, tool, {"order_id": order_id}, ruling)
             raise NotPossible(f"Order {order_id} was not found on this account.")
         return order
 
@@ -113,7 +130,10 @@ class ToolGate:
 
     # ------------------------------------------------------------ changing
     def _change(self, who: Handoff, tool: str, args: dict) -> str:
-        self._plan(who, tool, args)                      # checks the owner and the shop's rules
+        p, order = self._plan(who, tool, args)
+        ruling = self._allowed(who, tool, **self._facts(who, order, p))
+        if not ruling.allowed:
+            return self._refuse(who, tool, args, ruling)
         return self.commit(tool, args, tenant=who.tenant, user_id=who.user_id, agent=who.agent,
                            chain=who.conversation_id)
 
@@ -127,6 +147,19 @@ class ToolGate:
         products = {i: self.table.get(keys.shop(tenant), f"PRODUCT#{i}") for i in ids}
         return plan(tool, args, order=order, user=user, products=products)
 
+    def _facts(self, who: Handoff, order: dict | None, p: Plan) -> dict:
+        """What the policy is told. All of it comes from the database."""
+        return {"owner": order["user_id"] if order else who.user_id,
+                "refund_cents": p.refund_cents,
+                "refunded_today_cents": self._refunded_today(who.tenant, who.user_id)[1],
+                "days_since_delivery": _days_since_delivery(order)}
+
+    def _refunded_today(self, tenant: str, user_id: str) -> tuple[dict, int]:
+        pk = keys.user(tenant, user_id)
+        item = self.table.get(pk, "REFUNDS24H") or {"pk": pk, "sk": "REFUNDS24H", "list": []}
+        item["list"] = [r for r in item["list"] if r["at"] > now() - DAY]
+        return item, sum(r["cents"] for r in item["list"])
+
 
     def commit(self, tool: str, args: dict, *, tenant: str, user_id: str, agent: str, chain: str) -> str:
         """Save the change. Works from fresh data every time: if anything moved
@@ -135,6 +168,13 @@ class ToolGate:
             order = self.table.get(keys.shop(tenant), f"ORDER#{args['order_id']}") if "order_id" in args else None
             user_before = self.table.get(keys.shop(tenant), f"USER#{user_id}")
             p = self._work_out(tenant, user_id, tool, args, order)
+            today, refunded = self._refunded_today(tenant, user_id)
+            ruling = self.policy.decide(
+                agent=agent, tool=tool, tenant=tenant, user=user_id, agent_disabled=is_off(self.table, tenant, agent),
+                owner=order["user_id"] if order else user_id, refund_cents=p.refund_cents,
+                refunded_today_cents=refunded, days_since_delivery=_days_since_delivery(order))
+            if not ruling.allowed:
+                raise NotPossible(ruling.reason)
             result = f"DONE: {p.summary}"
             ops = []
             if p.order:
@@ -145,6 +185,9 @@ class ToolGate:
             if p.money:
                 refund = self._refund(tenant, user_id, chain, tool, p)
                 ops.append(Put(refund))
+                if p.refund_cents:
+                    today["list"].append({"at": now(), "cents": p.refund_cents})
+                    ops.append(Put(today))
             try:
                 self.table.write(*ops)
             except Conflict:
@@ -165,6 +208,10 @@ class ToolGate:
 def _shown(item: dict) -> str:
     """Everything we know, without our own database keys."""
     return json.dumps({k: v for k, v in item.items() if k not in ("pk", "sk", "v")})
+
+
+def _days_since_delivery(order: dict | None) -> int | None:
+    return int((now() - order["delivered_at"]) // DAY) if order and "delivered_at" in order else None
 
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,

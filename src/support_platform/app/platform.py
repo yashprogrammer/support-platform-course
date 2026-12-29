@@ -13,7 +13,9 @@ from ..core import tracing
 from ..core.config import Settings
 from ..integrations.courier import Courier
 from ..knowledge.search import Search, build_search
+from ..security.gate import PolicyGate
 from ..security.identity import Identity, build_identity
+from ..security.people import People, build_people
 
 
 @dataclass
@@ -21,10 +23,12 @@ class Platform:
     cfg: Settings
     storage: Storage
     identity: Identity
+    policy: PolicyGate
     search: Search
     models: Models
     gate: ToolGate
     runs: Runs
+    people: People
     team: Team
     engine: Engine
 
@@ -35,14 +39,14 @@ def build(cfg: Settings | None = None, *, model_factory=None) -> Platform:
         raise RuntimeError("Unsafe production settings: " + "; ".join(issues))
     storage = open_storage(cfg)
     table = storage.table
-    identity = build_identity(cfg)
+    identity, policy = build_identity(cfg), PolicyGate()
     tracing.turn_on(cfg.trace)
     search = build_search(cfg, table)
     models = Models(cfg, model_factory)
     courier = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key)
-    gate = ToolGate(table, identity, search, courier)
+    gate = ToolGate(table, identity, policy, search, courier)
     runs = Runs(table)
-    team = Team(gate, models, identity, storage.checkpointer)
+    team = Team(gate, models, identity, table, storage.checkpointer)
     return Platform(
-        cfg, storage, identity, search, models, gate, runs, team,
+        cfg, storage, identity, policy, search, models, gate, runs, build_people(cfg, table), team,
         Engine(table, runs, team, search, identity))

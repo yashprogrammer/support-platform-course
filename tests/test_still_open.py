@@ -34,17 +34,15 @@ def give_back(order, **more):
 def test_the_agent_alone_decides_that_the_customer_agreed(make_shop):
     """Solved in 08 Human approval."""
     order = make_shop().orders()[0]
-    shop = make_shop(model_factory=says(("ask_refund_agent", {"request": "return it"}), give_back(order, amount=46.0)))
+    shop = make_shop(model_factory=says(("ask_refund_agent", {"request": "return it"}), give_back(order)))
     shop.ask("I am only asking: could I return this order one day?")
     assert len(shop.refunds()) == 1                                    # nobody said yes
 
 
-def test_the_limit_is_only_a_sentence_in_the_prompt(make_shop):
-    """Solved in 07 Hard limits. The order cost $241.06, the shop's limit is $200."""
-    order = make_shop().orders()[1]
-    shop = make_shop(model_factory=says(("ask_refund_agent", {"request": "return it"}), give_back(order, amount=5000)))
-    shop.ask("I want my money back, all of it and more")
-    assert [r["cents"] for r in shop.refunds()] == [500_000]
+def test_a_fair_large_refund_is_simply_refused(shop):
+    """Solved in 08 Human approval: a person can say yes."""
+    r = shop.ask(f"I want to return order {shop.orders()[1]['order_id']}")
+    assert "cannot do that" in r["reply"] and shop.refunds() == []
 
 
 def test_orders_hidden_in_a_courier_note_reach_the_agent(shop):

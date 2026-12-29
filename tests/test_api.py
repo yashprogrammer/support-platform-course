@@ -41,6 +41,14 @@ def test_nobody_sees_another_customers_things(api):
         assert api.get("/v1/conversations", headers=other).json() == []
 
 
+def test_only_an_admin_has_the_kill_switch(api):
+    off = {"json": {"enabled": False}}
+    assert api.post("/v1/agents/refund_agent", **off, headers=head(api)).status_code == 403
+    admin = head(api, "ada", role="admin")
+    assert api.post("/v1/agents/refund_agent", **off, headers=admin).json()["enabled"] is False
+    assert api.post("/v1/agents/nobody", **off, headers=admin).status_code == 404
+
+
 def test_rate_limit(make_shop):
     shop = make_shop(requests_per_min=3)
     with TestClient(create_app(shop.p)) as api:
@@ -51,6 +59,7 @@ def test_rate_limit(make_shop):
 
 def test_pages_health_and_limits(api):
     assert "Your orders" in api.get("/").text
+    assert "AI agents" in api.get("/admin").text
     assert api.get("/healthz").json()["ok"] and api.get("/readyz").json()["ok"]
     assert send(api, "x" * 4001).status_code == 422
 
@@ -69,7 +78,7 @@ def test_the_same_message_sent_twice_is_one_run(api):
 
 def test_every_page_carries_its_style_and_the_logo_and_font_are_served(shop):
     with TestClient(create_app(shop.p)) as api:
-        for path in ("/",):
+        for path in ("/", "/admin"):
             page = api.get(path).text
             assert "--ai:" in page and 'id="i-logo"' in page and 'href="/logo.svg"' in page
             assert "<!--theme-->" not in page and "<!--icons-->" not in page
