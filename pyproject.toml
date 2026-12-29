@@ -23,6 +23,9 @@ dev = [
     "ipykernel>=6",                         # runs the notebooks in learn/
     "nbclient>=0.10",
 ]
+evals = [
+    "deepeval>=4.3.7",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -33,6 +36,7 @@ packages = ["src/support_platform"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-p no:deepeval -p no:asyncio"   # DeepEval has its own runner, see evals/
 
 [tool.ruff]
 line-length = 120

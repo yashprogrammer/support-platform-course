@@ -7,9 +7,14 @@ from __future__ import annotations
 
 import json
 from functools import cache
+from uuid import uuid4
 
 from ..core.config import ROOT
 from .shop import NotPossible, plan
+
+
+def new_id(kind: str) -> str:
+    return f"{kind}_{uuid4().hex[:12]}"
 
 
 @cache

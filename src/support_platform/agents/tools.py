@@ -12,7 +12,7 @@ from ..shop.store import Store
 
 class Desk:
     """Runs the tools of one chat, and writes down every call: for the page,
-    and for us when we look for a mistake."""
+    and for the evaluation."""
 
     def __init__(self, store: Store):
         self.store, self.log = store, []
