@@ -1,17 +1,18 @@
-"""The evaluation: 25 support situations from τ²-bench with known answers.
+"""The evaluation: 74 support situations from τ²-bench with known answers.
 
 Each situation gets a fresh shop. The whole request goes in the first message,
 an automatic customer says yes when asked, and this is graded:
 
-  tools   the changes the agent made, with their exact values
+  tools   the changes the agents made, with their exact values
   state   the customer's orders and account afterwards, compared with what the
           answer key produces. Plain code decides, no AI judge.
 
     uv run python -m support_platform.evals.situations                     # check the evaluation itself
     uv run python -m support_platform.evals.situations --model openai:<m> --limit 20
+    uv run python -m support_platform.evals.situations --model openai:<m> --one-agent
 
 `--model oracle` (the default) is not an AI. It copies the answer key through
-the real agent, tools and shop rules, which proves that the shop
+the real agents, tools and shop rules, which proves that the shop
 can carry out every correct answer. It says nothing about how good a model is.
 """
 from __future__ import annotations
@@ -27,6 +28,7 @@ from functools import cache
 
 from langchain_core.messages import AIMessage
 
+from ..agents.agents import make_one_agent, make_team
 from ..agents.chat import Chat
 from ..core.config import ROOT, Settings
 from ..knowledge.search import build_search
@@ -129,18 +131,14 @@ def answer(task: Task) -> str:
 
 
 def tasks() -> list[Task]:
-    """The 25 situations that need a cancellation or a return, and nothing else.
-    05 Agent team adds the others."""
+    """74 situations. Another 40 stay in the drawer until 14 Release gate."""
     db = json.loads((DATA / "db.json").read_text())
     held = set(json.loads((DATA / "split_tasks.json").read_text())["test"])
     out = []
     for raw in json.loads((DATA / "tasks.json").read_text()):
         i = raw["user_scenario"]["instructions"]
         about = " ".join(i[k] for k in ("reason_for_call", "known_info", "task_instructions") if i.get(k))
-        steps = [tidy(a["name"], a["arguments"]) for a in raw["evaluation_criteria"]["actions"]]
-        actions = [a for a in steps if a["name"] in WRITES]
-        if not actions or any(a["name"].startswith(("modify", "exchange")) for a in steps):
-            continue
+        actions = [tidy(a["name"], a["arguments"]) for a in raw["evaluation_criteria"]["actions"] if a["name"] in WRITES]
         for a in actions:
             if a["name"] == "return_delivered_order_items":              # here the agent also chooses the amount
                 price = {i["item_id"]: i["price"] for i in db["orders"][a["args"]["order_id"]]["items"]}
@@ -159,6 +157,7 @@ class Oracle:
 
     def __init__(self, task: Task, spoil: str = ""):
         self.todo, self.bound = deepcopy(task.actions), []
+        self.user_id = task.user_id
         if spoil == "skip" and self.todo:
             self.todo.pop()
         elif spoil == "wrong_value" and self.todo:
@@ -185,6 +184,8 @@ class Oracle:
             return AIMessage("Everything you asked for is taken care of.")
         name, args = self.todo[0]["name"], self.todo[0]["args"]
         if name in self.bound:
+            if name == "modify_user_address":                 # nobody is signed in, so the agent has to say who
+                args = {**args, "user_id": self.user_id}
             return AIMessage("", tool_calls=[{"name": name, "args": args, "id": new_id("call")}])
         if f"ask_{OWNER[name]}" in self.bound:
             return AIMessage("", tool_calls=[{"name": f"ask_{OWNER[name]}", "args": {"request": "next step"},
@@ -217,11 +218,11 @@ def _expected(task: Task) -> tuple[list[dict], dict]:
     return works, _account(store, task.user_id)
 
 
-def run_task(task: Task, model: str = "oracle", spoil: str = "", turns: int = 4) -> Result:
+def run_task(task: Task, model: str = "oracle", spoil: str = "", make=make_team, turns: int = 4) -> Result:
     store, start, result = Store(), time.time(), Result(task)
     result.expected, expected = _expected(task)
-    chat = (Chat(Settings(), store, _search(), Oracle(task, spoil)) if model == "oracle"
-            else Chat(Settings.from_env(model=model), store, _search()))
+    chat = (Chat(Settings(), store, _search(), Oracle(task, spoil), make) if model == "oracle"
+            else Chat(Settings.from_env(model=model), store, _search(), make=make))
     reply = chat.say(task.message)
     for _ in range(turns - 1):
         if not ASKS.search(reply.text):
@@ -250,12 +251,14 @@ def main() -> int:
     ap.add_argument("--model", default="oracle")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--spoil", default="", choices=["", "skip", "wrong_value"])
+    ap.add_argument("--one-agent", action="store_true", help="all tools in one agent instead of the team")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--save", default="", help="keep the results for the report page, under this name")
     a = ap.parse_args()
     todo = tasks()[:a.limit or None]
+    make = make_one_agent if a.one_agent else make_team
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        results = list(pool.map(lambda t: run_task(t, a.model, a.spoil), todo))
+        results = list(pool.map(lambda t: run_task(t, a.model, a.spoil, make), todo))
     for r in results:
         if not r.passed:
             print(f"FAIL {r.task.id:>4}  tools {'ok ' if r.tools_ok else 'BAD'}  state {'ok ' if r.state_ok else 'BAD'}  {r.reply[:90]!r}")

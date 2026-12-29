@@ -21,6 +21,13 @@ uv run python -m support_platform.evals.situations --model openai:<id> --limit 2
 uv run python -m support_platform.evals.report        # then open evals/report.html
 ```
 
+Is a team better than one agent with all the tools? Run the same situations with both:
+
+```bash
+uv run python -m support_platform.evals.situations --model openai:<id> --limit 20 --save team
+uv run python -m support_platform.evals.situations --model openai:<id> --limit 20 --save one-agent --one-agent
+```
+
 ## The oracle
 
 By default the evaluation runs with an **oracle**: a stand-in for the model that reads the answer key. It tests the platform and the evaluation, **not the quality of an AI model**. The evaluation also checks itself: when the oracle skips a change or uses a wrong value, the evaluation has to fail.

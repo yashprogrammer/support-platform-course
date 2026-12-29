@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `04-help-search`.** Its guide is [docs/steps/04-help-search.md](docs/steps/04-help-search.md).
+> **You are looking at branch `05-agent-team`.** Its guide is [docs/steps/05-agent-team.md](docs/steps/05-agent-team.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -91,12 +91,13 @@ The app is in `src/support_platform/`. Each folder has one job:
 
 | Folder | What is in it |
 |---|---|
-| `agents/` | The agent and its tools |
+| `agents/` | The team of agents and their tools |
 | `ai/` | The AI models |
 | `shop/` | Orders and refunds |
 | `knowledge/` | The help articles: search them, name the source |
+| `integrations/` | Another company's service: the courier |
 | `core/` | What every other folder needs: settings, tracing and more |
-| `evals/` | Measures how good the agent is |
+| `evals/` | Measures how good the agents are |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

@@ -46,8 +46,12 @@ class Store:
 
     def change(self, tool: str, args: dict) -> str:
         """Work out the change with the shop's rules, then save it."""
-        order = self.order(args["order_id"])
-        done = plan(tool, args, order=order, user=self.users[order["user_id"]])
-        self.orders[done.order["order_id"]] = done.order
+        order = self.order(args["order_id"]) if "order_id" in args else None
+        user = self.users.get(order["user_id"] if order else args["user_id"])
+        if user is None:
+            raise NotPossible("Customer not found.")
+        done = plan(tool, args, order=order, user=user, products=self.products)
+        if done.order:
+            self.orders[done.order["order_id"]] = done.order
         self.users[done.user["user_id"]] = done.user
         return f"DONE: {done.summary}"

@@ -13,6 +13,7 @@ dependencies = [
     "streamlit>=1.50",
     "httpx>=0.29.0",
     "numpy>=2.4.6",
+    "mcp>=1.30.0,<2",
     "langfuse>=3",
 ]
 

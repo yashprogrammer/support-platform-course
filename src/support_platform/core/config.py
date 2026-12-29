@@ -23,6 +23,9 @@ class Settings:
     # search: hash | fastembed (local AI models, about 150 MB)
     search_models: str = "hash"
     search_cache_dir: str = str(ROOT / "data" / ".models")
+    # parcel tracking from another company, over MCP ("" = the pretend one in servers/)
+    courier_mcp_url: str = ""
+    courier_mcp_key: str = ""
     trace: str = ""                       # langfuse | "" (off)
 
     @classmethod

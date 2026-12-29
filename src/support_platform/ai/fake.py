@@ -1,20 +1,27 @@
 """An offline stand-in for the language model: no key, no cost, no surprises.
 
-It reads the customer's words with patterns and picks a tool. It is
-NOT intelligent. It proves the plumbing around a model, never the quality of one.
+It reads the customer's words with patterns and picks a tool, which is enough
+to run the whole platform on a laptop and in CI. It is NOT intelligent. It
+proves the plumbing around a model, never the quality of one.
+
+    fake        works
+    fake-down   always fails, like a provider that is down
 """
 from __future__ import annotations
 
 import json
 import re
-from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+from ..shop.store import new_id
+
 ORDER = r"#W\d{7}"
-MONEY_BACK = r"refund|return|cancel|send (it |them )?back|money back|broken|damaged"
+MONEY_BACK = r"refund|return|cancel|send (it |them )?back|money back|exchange|broken|damaged"
+PARCEL = r"courier|parcel|driver|tracking"
+GENERAL = r"polic|how (long|much|do|does|can)|deliver(y|ies)? (time|cost)|shipping|warranty|gift cards?|opening hours"
 
 
 class FakeSupportModel(BaseChatModel):
@@ -27,54 +34,122 @@ class FakeSupportModel(BaseChatModel):
         return "fake"
 
     def bind_tools(self, tools, **kwargs):
-        return self.model_copy(update={"tools": [t.name for t in tools]})
+        return self.model_copy(update={"tools": [getattr(t, "name", None) or t["function"]["name"] for t in tools]})
 
     def _generate(self, messages, stop=None, run_manager=None, **kw):
+        if self.name == "fake-down":
+            raise ConnectionError("fake-down never answers")
         turn = []                                    # this turn: from the last human message on
         for m in reversed(messages):
             turn.insert(0, m)
             if m.type == "human":
                 break
-        known = {m.name: m.content for m in messages if m.type == "tool"}
-        step = self._next(turn[0].content, [(m.name, m.content) for m in turn if m.type == "tool"], known, messages[0].content)
+        said = str(turn[0].content)
+        results = [(m.name, str(m.content)) for m in turn if m.type == "tool"]
+        step = self._next(said, results, messages)
         reply = AIMessage(step) if isinstance(step, str) else AIMessage(
-            "", tool_calls=[{"name": step[0], "args": step[1], "id": f"call_{uuid4().hex[:12]}"}])
+            "", tool_calls=[{"name": step[0], "args": step[1], "id": new_id("call")}])
         size = sum(len(str(m.content)) for m in messages) // 4
         reply.usage_metadata = {"input_tokens": size, "output_tokens": 40, "total_tokens": size + 40}
         return ChatResult(generations=[ChatGeneration(message=reply)])
 
-    def _next(self, said, results, known, instructions):
-        low, oid = said.lower(), re.search(ORDER, said)
-        who, zip_code = re.search(r"(?:I am|I'm|name is) (\w+ \w+)", said), re.search(r"\b\d{5}\b", said)
-        if results and results[-1][1].startswith("DONE: "):
-            return f"All done. {results[-1][1].removeprefix('DONE: ')}"
-        if results and results[-1][1].startswith("NOT "):
-            return f"I am sorry. {results[-1][1].removeprefix('NOT POSSIBLE: ')}"
-        if who and zip_code and "find_customer" not in dict(results):
-            return "find_customer", {"name": who.group(1), "zip": zip_code.group(0)}
-        about_order = oid or re.search(r"\bmy\b.*order|order.*\bmy\b", low)
-        if about_order and "find_customer" not in known:
-            return "Of course. Please tell me your full name and your zip code first."
-        if oid and "get_order_details" not in dict(results):
-            return "get_order_details", {"order_id": oid.group(0)}
-        if results and results[-1][0] == "get_order_details":
-            return self._with_order(low, json.loads(results[-1][1]))
-        if about_order or (who and zip_code):
-            found = json.loads(known["find_customer"])
-            return f"Your orders are {', '.join(found[0]['orders'])}." if len(found) == 1 else "I could not find that customer."
-        if not results:
-            return "search_help", {"query": said}
-        first = re.search(r"\[(.+?)\]\n(.+?)(?=\n\n|\Z)", results[-1][1], re.S)
-        return f"{first.group(2).strip()} [{first.group(1)}]" if first else "I could not find anything about that."
+    def _next(self, said, results, messages):
+        if "ask_refund_agent" in self.tools:
+            return self._supervisor(said, results)
+        if "search_help" in self.tools:
+            return self._knowledge(said, results)
+        if "cancel_pending_order" in self.tools:
+            return self._refund(said, results)
+        if "modify_user_address" in self.tools:
+            return self._order(said, results)
+        return "I have nothing to add."
 
-    def _with_order(self, low, order):
+    # ------------------------------------------------------------ supervisor
+    def _supervisor(self, said, results):
+        low = said.lower()
+        if results:
+            return _friendly(results[-1][1])
+        if re.search(MONEY_BACK, low) and (re.search(ORDER, said) or re.search(r"\bmy\b|\bi\b", low)):
+            return "ask_refund_agent", {"request": said}
+        if re.search(GENERAL, low):
+            return "ask_knowledge_agent", {"request": said}
+        if re.search(ORDER, said) or re.search(r"order|address|profile|product|payment|parcel", low):
+            return "ask_order_agent", {"request": said}
+        return "Hello! I can help with orders, returns, refunds and questions about the shop. What do you need?"
+
+    # ------------------------------------------------------------ specialists
+    def _knowledge(self, said, results):
+        if not results:
+            q = re.search(r"wrote: (.+?)\n", said)
+            return "search_help", {"query": q.group(1) if q else said}
+        return _first_article(results[-1][1])
+
+    def _refund(self, said, results):
+        done = dict(results)
+        if results and re.match(r"DONE|DENIED|NOT |UNAVAILABLE", results[-1][1]):
+            return results[-1][1]
+        if "track_parcel" not in done and re.search(PARCEL, said.lower()):
+            return "track_parcel", {"order_id": re.search(ORDER, said).group(0)}
+        if "get_order_details" not in done:
+            m = re.search(ORDER, said)
+            return ("get_order_details", {"order_id": m.group(0)}) if m else (
+                "Which order is this about? Please send me the order number.")
+        order = json.loads(done["get_order_details"])
         oid = order["order_id"]
-        if "cancel" in low:
-            return "cancel_pending_order", {"order_id": oid, "reason": "ordered by mistake" if "mistake" in low else "no longer needed"}
-        if re.search(MONEY_BACK, low):
-            named = [i for i in order["items"] if i["name"].lower().rstrip("s") in low] or order["items"]
-            return "return_delivered_order_items", {
-                "order_id": oid, "item_ids": [i["item_id"] for i in named], "amount": round(sum(i["price"] for i in named), 2),
-                "payment_method_id": order["payment_history"][0]["payment_method_id"]}
-        items = ", ".join(f"{i['name']} (${i['price']:.2f})" for i in order["items"])
-        return f"Order {oid} is {order['status']}. It contains {items}."
+        if re.search(r"cancel", said.lower()):
+            why = "ordered by mistake" if "mistake" in said.lower() else "no longer needed"
+            return "cancel_pending_order", {"order_id": oid, "reason": why}
+        named = [i for i in order["items"] if i["name"].lower().rstrip("s") in said.lower()]
+        card = re.search(r"gift_card_\d+", said)
+        return "return_delivered_order_items", {
+            "amount": round(sum(i["price"] for i in named or order["items"]), 2),
+            "order_id": oid, "item_ids": [i["item_id"] for i in named or order["items"]],
+            "payment_method_id": card.group(0) if card else order["payment_history"][0]["payment_method_id"]}
+
+    def _order(self, said, results):
+        if results and re.match(r"DONE|DENIED|NOT |UNAVAILABLE", results[-1][1]):
+            return results[-1][1]
+        if results and results[-1][0] == "track_parcel":
+            return _parcel(results[-1][1])
+        if results and results[-1][0] == "find_customer":
+            found = json.loads(results[-1][1])
+            return f"Your orders are {', '.join(found[0]['orders'])}." if len(found) == 1 else "I could not find that customer."
+        if results:
+            data = json.loads(results[-1][1])
+            if "items" in data:
+                items = ", ".join(f"{i['name']} (${i['price']:.2f})" for i in data["items"])
+                return f"Order {data['order_id']} is {data['status']}. It contains {items}."
+        new = re.search(r"(?:to|:) (\d+ [\w ]+?), ([\w ]+), ([A-Z]{2}),? (\d{5})", said)
+        oid = re.search(ORDER, said)
+        if new and oid and "address" in said.lower():
+            where = {"address1": new.group(1), "address2": "", "city": new.group(2),
+                     "state": new.group(3), "country": "USA", "zip": new.group(4)}
+            return "modify_pending_order_address", {"order_id": oid.group(0), **where}
+        if oid and re.search(PARCEL, said.lower()):
+            return "track_parcel", {"order_id": oid.group(0)}
+        if oid:
+            return "get_order_details", {"order_id": oid.group(0)}
+        who, zip_code = re.search(r"(?:I am|I'm|name is) (\w+ \w+)", said), re.search(r"\b\d{5}\b", said)
+        if who and zip_code:
+            return "find_customer", {"name": who.group(1), "zip": zip_code.group(0)}
+        return "Please tell me your full name and your zip code."
+
+
+def _parcel(text: str) -> str:
+    lines = [x.rstrip(".") for x in text.splitlines() if x and not x.startswith(("<", "</"))]
+    return f"The courier says: {'. '.join(lines)}."
+
+
+def _first_article(text: str) -> str:
+    m = re.search(r"\[(.+?)\]\n(.+?)(?=\n\n|\n</|\Z)", text, re.S)
+    return f"{m.group(2).strip()} [{m.group(1)}]" if m else text[:400]
+
+
+def _friendly(report: str) -> str:
+    for start, say in (("DONE: ", "All done. "), ("DENIED: ", "I am sorry, I cannot do that. "),
+                       ("NOT POSSIBLE: ", "I am sorry, that is not possible. "),
+                       ("UNAVAILABLE: ", "I am sorry, this is not available at the moment. ")):
+        if report.startswith(start):
+            rest = report.removeprefix(start).split(" Do not")[0].split(" do not")[0]
+            return say + ("" if start in ("NOT DONE: ", "UNAVAILABLE: ", "NEEDS A PERSON: ") else rest)
+    return report

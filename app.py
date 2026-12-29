@@ -46,7 +46,7 @@ def show(message: dict):
                 for a in message["sources"]:
                     st.markdown(safe(f"**{a['title']}**\n\n{a['text']}"))
         if message.get("steps"):
-            with st.expander(f"What the agent did ({len(message['steps'])})", icon=":material/build:"):
+            with st.expander(f"What the agents did ({len(message['steps'])})", icon=":material/build:"):
                 for s in message["steps"]:
                     st.code(f"{s['tool']}({', '.join(f'{k}={v!r}' for k, v in s['args'].items())})\n→ {s['result'][:300]}", wrap_lines=True)
         if message.get("tokens"):
