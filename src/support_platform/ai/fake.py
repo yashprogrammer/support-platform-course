@@ -62,7 +62,10 @@ class FakeSupportModel(BaseChatModel):
         if about_order or (who and zip_code):
             found = json.loads(known["find_customer"])
             return f"Your orders are {', '.join(found[0]['orders'])}." if len(found) == 1 else "I could not find that customer."
-        return _closest_section(said, instructions)
+        if not results:
+            return "search_help", {"query": said}
+        first = re.search(r"\[(.+?)\]\n(.+?)(?=\n\n|\Z)", results[-1][1], re.S)
+        return f"{first.group(2).strip()} [{first.group(1)}]" if first else "I could not find anything about that."
 
     def _with_order(self, low, order):
         oid = order["order_id"]
@@ -75,16 +78,3 @@ class FakeSupportModel(BaseChatModel):
                 "payment_method_id": order["payment_history"][0]["payment_method_id"]}
         items = ", ".join(f"{i['name']} (${i['price']:.2f})" for i in order["items"])
         return f"Order {oid} is {order['status']}. It contains {items}."
-
-
-def _closest_section(question: str, instructions: str) -> str:
-    """The section with the most words of the question. A rare word counts more than a common one."""
-    skip = {"does", "what", "your", "long", "have", "with", "this", "that", "when", "where", "much", "many", "last"}
-    words = {w.rstrip("s") for w in re.findall(r"[a-z]{4,}", question.lower()) if w not in skip}
-    parts = re.split(r"^## ", instructions.partition("# Help articles")[2], flags=re.M)[1:]
-    sections = [p.split("\n# ")[0] for p in parts]               # without the title of the next article
-    common = {w: sum(w in s.lower() for s in sections) for w in words}
-    overlap = [sum(1 / common[w] for w in words if w in s.lower()) for s in sections]
-    if not any(overlap):
-        return "Hello! I can help with questions about the shop. What would you like to know?"
-    return sections[overlap.index(max(overlap))].partition("\n")[2].strip()

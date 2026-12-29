@@ -4,12 +4,6 @@ CHEN, ORDER = "chen_silva_7485", "#W2598834"                 # one jigsaw puzzle
 RETURN = "return_delivered_order_items"
 
 
-def test_the_staff_only_fraud_guide_is_in_the_prompt():
-    """Solved in 04 Help search."""
-    from support_platform.agents.agent import instructions
-    assert "Never share with customers" in instructions()
-
-
 def give_back(chat, amount):
     order = chat.desk.store.orders[ORDER]
     return chat.desk.call(RETURN, order_id=ORDER, item_ids=[i["item_id"] for i in order["items"]],
@@ -31,3 +25,8 @@ def test_the_agent_alone_decides_that_the_customer_agreed(make_chat):
     """Solved in 08 Human approval."""
     chat = make_chat("Hi")
     assert give_back(chat, 46.0).startswith("DONE") and chat.messages == []               # nobody said yes
+
+
+def test_it_always_answers_from_the_closest_article(make_chat):
+    """Solved in 09 Decision checks. No article says anything about jobs."""
+    assert make_chat().say("How can I apply for a job?").sources

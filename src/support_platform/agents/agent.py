@@ -19,6 +19,9 @@ JOB = """You are the support agent of Everyday Store, an online shop. Be friendl
 - Before a cancellation or a return, tell the customer exactly what will change and ask for their yes.
 - Only say something was done if a tool answered DONE. If it answered NOT POSSIBLE, explain why.
 - Refunds go to the order's own payment method unless the customer picked a gift card on their account.
+- Questions about the shop: use search_help once for each question, with a short, general question such as
+  "Do you ship abroad?". Use the articles' own facts. Put the exact title of the article in square brackets
+  after each fact, such as [Topic: Section].
 
 # Shop rules
 
@@ -27,7 +30,7 @@ JOB = """You are the support agent of Everyday Store, an online shop. Be friendl
 
 def instructions() -> str:
     text = JOB.format(policy=(SHOP / "policy.md").read_text())
-    return text + "\n\n# Help articles\n\n" + "\n\n".join(p.read_text() for p in sorted((SHOP / "docs").glob("*.md")))
+    return text
 
 
 def make_agent(desk: Desk, model):

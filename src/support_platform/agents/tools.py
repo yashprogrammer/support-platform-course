@@ -6,6 +6,8 @@ import json
 
 from langchain.tools import tool
 
+from ..knowledge import citations
+from ..knowledge.search import Search
 from ..shop.shop import WRITES, NotPossible
 from ..shop.store import Store
 
@@ -14,8 +16,9 @@ class Desk:
     """Runs the tools of one chat, and writes down every call: for the page,
     and for the evaluation."""
 
-    def __init__(self, store: Store):
-        self.store, self.log = store, []
+    def __init__(self, store: Store, search: Search):
+        self.store, self.search, self.log = store, search, []
+        self.found: list[dict] = []                 # every article the search returned in this chat
 
     def call(self, name: str, /, **args) -> str:
         """Always returns text the model can read, also when it did not work."""
@@ -38,11 +41,20 @@ class Desk:
             return json.dumps(self.store.order(args["order_id"]))
         if name == "get_product_details":
             return json.dumps(self.store.product(args["product_id"]))
+        if name == "search_help":
+            text = "\n\n".join(hit.cite() for hit in self.search.find(args["query"]))
+            self.found += citations.articles(text)
+            return text
         raise NotPossible(f"There is no tool {name}.")
 
 
 def shop_tools(desk: Desk) -> dict:
     """Thin wrappers: the text a model reads, then straight to the desk."""
+
+    @tool
+    def search_help(query: str) -> str:
+        """Search the shop's help articles."""
+        return desk.call("search_help", query=query)
 
     @tool
     def find_customer(name: str, zip: str = "", email: str = "") -> str:
@@ -74,5 +86,6 @@ def shop_tools(desk: Desk) -> dict:
                          payment_method_id=payment_method_id, amount=amount)
 
     return {t.name: t for t in (
+        search_help,
         find_customer, get_order_details, get_product_details, cancel_pending_order, return_delivered_order_items,
     )}

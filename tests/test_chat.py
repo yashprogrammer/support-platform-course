@@ -4,6 +4,7 @@ MIA, ORDER = "I am Mia Jackson, zip code 46227", "#W7807323"
 
 def test_it_answers_from_the_help_articles(make_chat):
     reply = make_chat().say("How long does the warranty last?")
+    assert reply.sources and reply.sources[0]["title"] in reply.text
     assert "month" in reply.text and reply.tokens > 100
 
 

@@ -3,6 +3,7 @@ import streamlit as st
 
 from support_platform.agents.chat import Chat
 from support_platform.core.config import ROOT, Settings
+from support_platform.knowledge.search import build_search
 from support_platform.shop.store import Store
 
 LOGO = str(ROOT / "assets" / "logo.svg")
@@ -18,13 +19,18 @@ cfg = Settings.from_env()
 
 
 @st.cache_resource
+def search():
+    return build_search(cfg)
+
+
+@st.cache_resource
 def store():
     """One shop for everybody who opens this page. It is new after a restart."""
     return Store()
 
 
 def start():
-    st.session_state.chat = Chat(cfg, store())
+    st.session_state.chat = Chat(cfg, store(), search())
     st.session_state.shown = []
 
 
@@ -35,6 +41,10 @@ def safe(text: str) -> str:
 def show(message: dict):
     with st.chat_message(message["who"], avatar=LOGO if message["who"] == "assistant" else ":material/person:"):
         st.markdown(safe(message["text"]))
+        if message.get("sources"):
+            with st.expander("Sources", icon=":material/article:"):
+                for a in message["sources"]:
+                    st.markdown(safe(f"**{a['title']}**\n\n{a['text']}"))
         if message.get("steps"):
             with st.expander(f"What the agent did ({len(message['steps'])})", icon=":material/build:"):
                 for s in message["steps"]:

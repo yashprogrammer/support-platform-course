@@ -11,9 +11,15 @@ dependencies = [
     "langchain-groq>=1.2.1",
     "python-dotenv>=1.0",
     "streamlit>=1.50",
+    "httpx>=0.29.0",
+    "numpy>=2.4.6",
     "langfuse>=3",
 ]
 
+[project.optional-dependencies]
+local-search = [
+    "fastembed>=0.10.0",
+]
 
 [dependency-groups]
 dev = [

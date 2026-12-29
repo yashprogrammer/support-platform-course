@@ -23,11 +23,13 @@ import re
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import cache
 
 from langchain_core.messages import AIMessage
 
 from ..agents.chat import Chat
 from ..core.config import ROOT, Settings
+from ..knowledge.search import build_search
 from ..shop.shop import WRITES, NotPossible
 from ..shop.store import Store, new_id
 
@@ -191,6 +193,11 @@ class Oracle:
 
 
 # ---------------------------------------------------------------- running
+@cache
+def _search():
+    return build_search(Settings.from_env())
+
+
 def _account(store: Store, user_id: str) -> dict:
     """The customer and all their orders."""
     user = store.users[user_id]
@@ -213,8 +220,8 @@ def _expected(task: Task) -> tuple[list[dict], dict]:
 def run_task(task: Task, model: str = "oracle", spoil: str = "", turns: int = 4) -> Result:
     store, start, result = Store(), time.time(), Result(task)
     result.expected, expected = _expected(task)
-    chat = (Chat(Settings(), store, model=Oracle(task, spoil)) if model == "oracle"
-            else Chat(Settings.from_env(model=model), store))
+    chat = (Chat(Settings(), store, _search(), Oracle(task, spoil)) if model == "oracle"
+            else Chat(Settings.from_env(model=model), store, _search()))
     reply = chat.say(task.message)
     for _ in range(turns - 1):
         if not ASKS.search(reply.text):
