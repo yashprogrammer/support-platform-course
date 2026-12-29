@@ -25,6 +25,10 @@ dependencies = [
 local-search = [
     "fastembed>=0.10.0",
 ]
+aws = [
+    "boto3>=1.45.6",
+    "langgraph-checkpoint-aws>=1.3.2",
+]
 
 [dependency-groups]
 dev = [
@@ -33,9 +37,16 @@ dev = [
     "ruff>=0.17.7",
     "ipykernel>=6",                         # runs the notebooks in learn/
     "nbclient>=0.10",
+    "langgraph-checkpoint-aws>=1.3.2",
+    "moto[dynamodb,server,sqs]>=5.2.7",
 ]
 evals = [
     "deepeval>=4.3.7",
+]
+infra = [
+    "aws-cdk-lib>=2.200",
+    "constructs>=10.8.1",
+    "boto3[crt]>=1.45.6",                   # lets our scripts use the sign-in of `aws login`
 ]
 
 [build-system]

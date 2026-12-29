@@ -77,7 +77,7 @@ def create_app(platform: Platform | None = None, with_worker: bool = False) -> F
         if with_worker:
             worker.start()
         yield
-        worker.stop.set()
+        await asyncio.to_thread(worker.close)
 
     app = FastAPI(title="Support platform", version="1.0.0", lifespan=lifespan)
 
@@ -388,6 +388,9 @@ def routes(app: FastAPI) -> None:
 
     @app.post("/v1/documents/{doc}/file")
     async def document_file(doc: str, request: Request, who: Who, p: P, shop: str | None = None):
+        """On a laptop only. On AWS the browser sends the file straight to S3."""
+        if p.cfg.files_bucket:
+            raise HTTPException(404)
         data = bytearray()
         async for part in request.stream():
             data += part
@@ -493,7 +496,7 @@ def main() -> None:
     ap.add_argument("--no-worker", action="store_true", help="run the worker separately")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    for chatty in ("httpx", "httpx2"):
+    for chatty in ("httpx", "httpx2", "langgraph_checkpoint_aws"):
         logging.getLogger(chatty).setLevel(logging.WARNING)
     uvicorn.run(create_app(with_worker=not args.no_worker), host="127.0.0.1", port=args.port, log_level="warning")
 

@@ -264,4 +264,8 @@ class Search:
 
 
 def build_search(cfg: Settings, table: Table) -> Search:
-    return Search(table, lambda: load_models(cfg.search_models, cfg.search_cache_dir))
+    index = None
+    if cfg.vectors_bucket:
+        from ..adapters.aws import S3VectorIndex
+        index = S3VectorIndex(cfg.vectors_bucket, cfg.aws_region)
+    return Search(table, lambda: load_models(cfg.search_models, cfg.search_cache_dir), index)

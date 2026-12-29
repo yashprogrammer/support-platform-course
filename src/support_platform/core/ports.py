@@ -1,7 +1,8 @@
 """What the platform needs from a database and a queue. Nothing more.
 
-The business code only knows these interfaces. SQLite implements them here.
-On AWS, DynamoDB will, and nothing else has to change.
+The business code only knows these interfaces. SQLite implements them on a
+laptop, DynamoDB and SQS implement them on AWS, and the same test suite runs
+against both (tests/test_adapters.py).
 
 Rules every Table follows:
   * An item is a dict with `pk` and `sk`. Optional `gpk`/`gsk` put it in the

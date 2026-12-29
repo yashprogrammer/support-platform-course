@@ -1,4 +1,8 @@
 """The policy gate: Cedar decides allow or deny, outside the agents.
+
+The same Cedar language runs in AWS (AgentCore Policy). There, the gateway
+checks who may call which tool; the money rules still run here, next to the
+database, because only our code knows the real amount.
 """
 from __future__ import annotations
 

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AWS guide · KNA</title>
+<style>
+:root{--canvas:#e9edf3;--sheet:#fff;--sunk:#f5f7fa;--line:#dfe4ec;--ink:#171c2b;--soft:#596275;--ai:#2f4be0;--ai-tint:#ecefff;--person:#a04206;--person-tint:#fff0e5;--good:#17714a;--good-tint:#e2f5ea}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:820px;margin:0 auto;padding:28px 16px 80px}
+h1{font-size:26px;margin:0 0 4px;letter-spacing:-.02em}h2{font-size:21px;margin:0 0 4px}h3{font-size:17px;margin:0}p{margin:6px 0}
+.soft{color:var(--soft)}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0}
+button{font:inherit;color:inherit;cursor:pointer}
+nav button{border:1px solid var(--line);background:var(--sheet);border-radius:99px;padding:8px 16px;font-weight:600}
+nav button[aria-pressed=true]{background:var(--ai);border-color:var(--ai);color:#fff}
+:focus-visible{outline:2px solid var(--ai);outline-offset:2px}
+.card{background:var(--sheet);border-radius:16px;padding:18px 20px;margin:12px 0;box-shadow:0 1px 2px #171c2b12}
+.bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:12px 0 4px}.bar i{display:block;height:100%;background:var(--good);transition:width .2s}
+.step header{display:flex;gap:12px;align-items:flex-start}
+.step input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--good);flex:none}
+.step.done{background:var(--good-tint)}.step.done .body{display:none}
+.body{margin:8px 0 0 34px}
+.cmd{position:relative;margin:10px 0}.cmd pre{margin:0;background:#171c2b;color:#eef1f7;border-radius:10px;padding:12px 76px 12px 14px;overflow-x:auto;font:14px/1.5 ui-monospace,Menlo,monospace}
+.cmd button{position:absolute;top:8px;right:8px;border:0;border-radius:8px;background:#343c52;color:#fff;padding:4px 10px;font-size:13px}
+.see{border-left:3px solid var(--good);padding:2px 0 2px 12px;margin:10px 0}.see b{color:var(--good)}
+details{background:var(--person-tint);border-radius:10px;padding:8px 12px;margin:10px 0}summary{cursor:pointer;font-weight:600;color:var(--person)}
+dt{font-weight:600;margin-top:8px}dd{margin:0}
+.fields{display:flex;flex-wrap:wrap;gap:12px}.fields label{display:grid;gap:4px;font-size:14px;color:var(--soft)}
+.fields input{font:inherit;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:7px 10px;width:220px;max-width:100%}
+code{background:var(--sunk);border-radius:5px;padding:1px 5px;font-size:.9em}
+@media(max-width:560px){.body{margin-left:0}}
+</style>
+</head>
+<body><main>
+<h1>AWS guide</h1>
+<p class="soft">Tick a step when you see what it says. Your progress stays in this browser. Nothing is sent anywhere.</p>
+<div class="card fields">
+  <label>AWS profile <input id="profile" value="support-platform" spellcheck="false"></label>
+  <label>Region <input id="region" value="ap-south-1" spellcheck="false"></label>
+  <p class="soft" style="flex-basis:100%;margin:0">These two are filled into the commands below. Take a Region near you.</p>
+</div>
+<nav id="tabs" aria-label="Branches"></nav>
+<section id="guide"></section>
+<script>
+// Each step: t title, why, c commands, see what should appear, help [problem, solution]
+const SIGN_IN = {t: "Sign in", c: ["aws login --profile {profile}", "export AWS_PROFILE={profile} AWS_REGION={region}"],
+  why: "Every new terminal needs the second line. Without it, a command could go to another AWS account of yours.",
+  see: "Your browser opens and says that you are signed in. The sign-in lasts up to 12 hours.",
+  help: [["“login” is not a known command", "Your AWS CLI is older than 2.32. Update it."],
+         ["Not allowed to sign in", "Give your IAM user the policy SignInLocalDevelopmentAccess, or sign in as the user that owns the account."]]};
+const ACCOUNT = {t: "Check the account", c: ["aws sts get-caller-identity --query Account --output text"],
+  see: "Your 12-digit account number. Compare it with the one at the top right of the AWS console."};
+const INSTALL = {t: "Install the tools", c: ["uv sync --extra aws --extra local-search --group infra"],
+  see: "A list of packages, and no error."};
+const DOWN = {t: "Remove everything", why: "Do this when you stop for more than a day, or keep it for the next branch.",
+  c: ["uv run python scripts/aws.py down"], see: "It asks for the platform's name. Type it, and a few minutes later it says “Gone.”",
+  help: [["It stops with an error", "Open CloudFormation in the AWS console, choose the stack and press Delete again. The reason is in the tab Events."]]};
+const COST = {t: "What did it cost?", c: ["uv run python scripts/aws.py cost"],
+  see: "A list with cents, before credits. AWS updates it only a few times a day, so the first day shows nothing."};
+const GUIDES = [
+{n: "17", name: "Data and queues", goal: "The app runs on your laptop. Its data is on AWS.", steps: [
+  {t: "Before you start", why: "You need an AWS account, Node.js, the AWS CLI (2.32 or newer) and an OpenAI key in .env. A new account comes with credits, and this course stays far below them.",
+   c: ["aws --version", "node --version"], see: "Two version numbers."},
+  SIGN_IN, ACCOUNT, INSTALL,
+  {t: "Create data stores and queues", why: "This reads infra/app.py and creates what it describes: two tables, four buckets, eight queues and a budget alarm.",
+   c: ["uv run python scripts/aws.py deploy"], see: "After about 5 minutes: “loaded: …” and “Ready.”",
+   help: [["Unable to locate credentials", "Sign in again, and set AWS_PROFILE in this terminal."],
+          ["The bucket name already exists", "You deployed before and did not finish. Run the command down, then deploy again."]]},
+  {t: "Look at it", why: "Open DynamoDB in the AWS console, then the table support-platform, then “Explore table items”.",
+   see: "Rows such as T#urban-nest and ORDER#… . The first part of the key is the shop. That is how two shops share one table."},
+  {t: "Start the app with its data on AWS", why: ".env.aws was written by the deployment. It says STORE=aws.",
+   c: ["uv run --env-file .env.aws python -m support_platform.app.api"], see: "Open http://localhost:8100. It looks as before. Send a message, then find it in the table: search for MSG#."},
+  {t: "See the queue work", why: "Stop the app. Start it without a worker and send a message. In the console, open SQS and the queue support-platform-runs.",
+   c: ["uv run --env-file .env.aws python -m support_platform.app.api --no-worker", "uv run --env-file .env.aws python -m support_platform.app.worker"],
+   see: "One message is waiting. Start the worker in a second terminal, and it is gone a moment later."},
+  {t: "Let the check look behind the curtain", c: ["uv run --env-file .env.aws python scripts/aws_check.py"], see: "Six lines that start with “ok”."},
+  COST, DOWN]},
+];
+const $ = id => document.getElementById(id), el = (tag, cls, text) => Object.assign(document.createElement(tag), {className: cls || "", textContent: text ?? ""});
+const store = {get: (k, d) => { try { return JSON.parse(localStorage.getItem("kna-" + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("kna-" + k, JSON.stringify(v)); } catch { /* private window */ } }};
+let now = GUIDES.at(-1).n;
+for (const k of ["profile", "region"]) { $(k).value = store.get(k, $(k).value); $(k).oninput = () => { store.set(k, $(k).value); draw(); }; }
+const fill = c => c.replaceAll("{profile}", $("profile").value.trim()).replaceAll("{region}", $("region").value.trim());
+function command(c) {
+  const box = el("div", "cmd"), b = el("button", "", "Copy"); b.type = "button";
+  b.onclick = async () => { try { await navigator.clipboard.writeText(fill(c)); b.textContent = "Copied"; } catch { b.textContent = "Select it"; } setTimeout(() => b.textContent = "Copy", 1500); };
+  box.append(el("pre", "", fill(c)), b); return box;
+}
+function draw() {
+  const g = GUIDES.find(x => x.n === now), done = new Set(store.get("done-" + g.n, []));
+  $("tabs").replaceChildren(...GUIDES.map(x => { const b = el("button", "", `${x.n} ${x.name}`); b.type = "button"; b.setAttribute("aria-pressed", x.n === now); b.onclick = () => { now = x.n; draw(); }; return b; }));
+  const head = el("div", "card"), bar = el("div", "bar"), fillBar = el("i"); fillBar.style.width = `${100 * done.size / g.steps.length}%`; bar.append(fillBar);
+  head.append(el("h2", "", `${g.n} ${g.name}`), el("p", "", g.goal), bar, el("p", "soft", `${done.size} of ${g.steps.length} steps done`));
+  $("guide").replaceChildren(head, ...g.steps.map((s, i) => {
+    const card = el("article", "card step" + (done.has(i) ? " done" : "")), top = el("header"), tick = el("input"), label = el("label"), body = el("div", "body");
+    tick.type = "checkbox"; tick.id = `s${i}`; tick.checked = done.has(i); label.htmlFor = tick.id; label.append(el("h3", "", `${i + 1}. ${s.t}`));
+    tick.onchange = () => { tick.checked ? done.add(i) : done.delete(i); store.set("done-" + g.n, [...done]); draw(); $(`s${i}`).focus(); };
+    top.append(tick, label); if (s.why) body.append(el("p", "", s.why)); body.append(...(s.c || []).map(command));
+    if (s.see) { const p = el("p", "see"); p.append(el("b", "", "You should see: "), s.see); body.append(p); }
+    if (s.help) { const d = el("details"), dl = el("dl"); d.append(el("summary", "", "Something else?")); for (const [q, a] of s.help) dl.append(el("dt", "", q), el("dd", "", a)); d.append(dl); body.append(d); }
+    card.append(top, body); return card;
+  }));
+}
+draw();
+</script>
+</main></body></html>

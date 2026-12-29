@@ -18,8 +18,14 @@ class Settings:
 
     app_env: str = "dev"                  # dev | prod
     # storage
+    store: str = "sqlite"                 # sqlite | aws
     sqlite_path: str = str(ROOT / "data" / "support.sqlite")
+    table_name: str = "support-platform"
+    steps_table_name: str = "support-platform-steps"
+    aws_region: str = "us-east-1"
     visibility_seconds: float = 30.0       # an unfinished message comes back after this
+    steps_bucket: str = ""                # AWS: saved steps over 350 KB
+    vectors_bucket: str = ""              # AWS: help articles in S3 Vectors ("" = in the table)
     # identity
     jwt_secret: str = DEV_SECRET
     # models: fake | provider:model | gateway:model
@@ -54,6 +60,7 @@ class Settings:
     # uploaded documents, read by LlamaParse. Without a key only .md and .txt work
     llama_cloud_api_key: str = ""
     llama_cloud_url: str = "https://api.cloud.llamaindex.ai"      # Europe: https://api.cloud.eu.llamaindex.ai
+    files_bucket: str = ""                # AWS: the files in S3 ("" = in a folder next to the database)
     # requests
     lease_seconds: float = 30.0
     max_attempts: int = 3
@@ -79,6 +86,8 @@ class Settings:
             issues.append("JWT_SECRET is the development one")
         if self.model == "fake":
             issues.append("MODEL is fake")
+        if self.store == "sqlite":
+            issues.append("STORE is sqlite (one machine only)")
         if not self.courier_mcp_url.startswith("https://"):
             issues.append("COURIER_MCP_URL is not an https address")
         if self.crash_at:

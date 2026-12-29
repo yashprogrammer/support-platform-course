@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `16-tracing-and-audit`.** Its guide is [docs/steps/16-tracing-and-audit.md](docs/steps/16-tracing-and-audit.md).
+> **You are looking at branch `17-aws-data`.** Its guide is [docs/steps/17-aws-data.md](docs/steps/17-aws-data.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -98,7 +98,7 @@ The app is in `src/support_platform/`. Each folder has one job:
 | `knowledge/` | The help articles: read documents, search them, name the source |
 | `integrations/` | Other companies' services: the courier and the emails |
 | `security/` | Who you are, what you may do, what must stay private |
-| `adapters/` | The database and the queue: SQLite |
+| `adapters/` | The database and the queues: SQLite on a laptop, DynamoDB and SQS on AWS |
 | `core/` | What every other folder needs: settings, tracing and more |
 | `evals/` | Measures how good the agents are |
 
