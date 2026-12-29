@@ -10,7 +10,7 @@ from support_platform.evals.parts import make_search, search_scores
 def test_search_without_ai_models():
     s = search_scores(make_search("hash"))
     print(s)
-    assert s.top5 >= 0.92 and s.first >= 0.70
+    assert s.top5 >= 0.94 and s.first >= 0.70
 
 
 @pytest.mark.skipif(not importlib.util.find_spec("fastembed"), reason="uv sync --extra local-search")

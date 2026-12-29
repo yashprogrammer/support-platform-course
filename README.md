@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `05-agent-team`.** Its guide is [docs/steps/05-agent-team.md](docs/steps/05-agent-team.md).
+> **You are looking at branch `06-api-and-login`.** Its guide is [docs/steps/06-api-and-login.md](docs/steps/06-api-and-login.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -91,11 +91,14 @@ The app is in `src/support_platform/`. Each folder has one job:
 
 | Folder | What is in it |
 |---|---|
-| `agents/` | The team of agents and their tools |
+| `app/` | Starts everything: the API with its pages |
+| `agents/` | The agents, their tools, and the engine that runs them |
 | `ai/` | The AI models |
 | `shop/` | Orders and refunds |
 | `knowledge/` | The help articles: search them, name the source |
 | `integrations/` | Another company's service: the courier |
+| `security/` | Who you are |
+| `adapters/` | The database: SQLite |
 | `core/` | What every other folder needs: settings, tracing and more |
 | `evals/` | Measures how good the agents are |
 

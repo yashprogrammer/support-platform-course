@@ -16,7 +16,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from ..shop.store import new_id
+from ..core.keys import new_id
 
 ORDER = r"#W\d{7}"
 MONEY_BACK = r"refund|return|cancel|send (it |them )?back|money back|exchange|broken|damaged"
@@ -111,28 +111,22 @@ class FakeSupportModel(BaseChatModel):
             return results[-1][1]
         if results and results[-1][0] == "track_parcel":
             return _parcel(results[-1][1])
-        if results and results[-1][0] == "find_customer":
-            found = json.loads(results[-1][1])
-            return f"Your orders are {', '.join(found[0]['orders'])}." if len(found) == 1 else "I could not find that customer."
         if results:
             data = json.loads(results[-1][1])
             if "items" in data:
                 items = ", ".join(f"{i['name']} (${i['price']:.2f})" for i in data["items"])
                 return f"Order {data['order_id']} is {data['status']}. It contains {items}."
+            return f"Your orders are {', '.join(data['orders'])}."
         new = re.search(r"(?:to|:) (\d+ [\w ]+?), ([\w ]+), ([A-Z]{2}),? (\d{5})", said)
         oid = re.search(ORDER, said)
-        if new and oid and "address" in said.lower():
+        if new and "address" in said.lower():
             where = {"address1": new.group(1), "address2": "", "city": new.group(2),
                      "state": new.group(3), "country": "USA", "zip": new.group(4)}
-            return "modify_pending_order_address", {"order_id": oid.group(0), **where}
+            return (("modify_pending_order_address", {"order_id": oid.group(0), **where}) if oid
+                    else ("modify_user_address", where))
         if oid and re.search(PARCEL, said.lower()):
             return "track_parcel", {"order_id": oid.group(0)}
-        if oid:
-            return "get_order_details", {"order_id": oid.group(0)}
-        who, zip_code = re.search(r"(?:I am|I'm|name is) (\w+ \w+)", said), re.search(r"\b\d{5}\b", said)
-        if who and zip_code:
-            return "find_customer", {"name": who.group(1), "zip": zip_code.group(0)}
-        return "Please tell me your full name and your zip code."
+        return ("get_order_details", {"order_id": oid.group(0)}) if oid else ("get_my_profile", {})
 
 
 def _parcel(text: str) -> str:

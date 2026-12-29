@@ -13,8 +13,8 @@ TASKS = tasks()[:int(os.getenv("EVAL_LIMIT", "20"))]
 
 
 @pytest.mark.parametrize("task", TASKS, ids=lambda t: f"task-{t.id}")
-def test_situation(task):
-    r = run_task(task, MODEL)
+def test_situation(task, fresh_seed):
+    r = run_task(task, fresh_seed, MODEL)
     if not r.expected:                         # nothing should change, so nothing may be called
         assert r.calls == [] and r.state_ok
         return
@@ -28,10 +28,11 @@ def test_situation(task):
 
 @pytest.mark.skipif(MODEL != "oracle", reason="checks the evaluation itself")
 @pytest.mark.parametrize("spoil", ["skip", "wrong_value"])
-def test_the_evaluation_notices_a_wrong_answer(spoil):
+def test_the_evaluation_notices_a_wrong_answer(spoil, fresh_seed):
     checked = 0
     for task in TASKS:
-        good, bad = run_task(task), run_task(task, spoil=spoil)
+        good = run_task(task, fresh_seed)
+        bad = run_task(task, fresh_seed, spoil=spoil)
         if task.actions and good.expected == task.actions:     # the spoiled change really matters
             assert not bad.state_ok and not bad.tools_ok, task.id
             checked += 1

@@ -9,10 +9,9 @@ an automatic customer says yes when asked, and this is graded:
 
     uv run python -m support_platform.evals.situations                     # check the evaluation itself
     uv run python -m support_platform.evals.situations --model openai:<m> --limit 20
-    uv run python -m support_platform.evals.situations --model openai:<m> --one-agent
 
 `--model oracle` (the default) is not an AI. It copies the answer key through
-the real agents, tools and shop rules, which proves that the shop
+the real agents, tools, policy and database, which proves that the platform
 can carry out every correct answer. It says nothing about how good a model is.
 """
 from __future__ import annotations
@@ -20,20 +19,21 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import pathlib
 import re
+import shutil
+import tempfile
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
-from functools import cache
 
 from langchain_core.messages import AIMessage
 
-from ..agents.agents import make_one_agent, make_team
-from ..agents.chat import Chat
+from ..app.platform import build
 from ..core.config import ROOT, Settings
-from ..knowledge.search import build_search
-from ..shop.shop import WRITES, NotPossible
-from ..shop.store import Store, new_id
+from ..core.keys import new_id
+from ..shop.seed import load
+from ..shop.shop import WRITES, NotPossible, plan
 
 DATA, SHOP = ROOT / "data" / "tau2", "everyday-store"
 OWNER = {t: "order_agent" if t.startswith("modify") else "refund_agent" for t in WRITES}
@@ -114,12 +114,6 @@ def first_person(text: str) -> str:
     return text
 
 
-def _introduce(user: dict, text: str) -> str:
-    """Our agent can find a customer only by name and zip code. Some situations leave one of them out."""
-    name, zip_code = f"{user['name']['first_name']} {user['name']['last_name']}", user["address"]["zip"]
-    return text if name in text and zip_code in text else f"My name is {name}, zip code {zip_code}. {text}"
-
-
 ASKS = re.compile(r"\?|\bconfirm|\breply\b|\blet me know|\bplease (share|provide|send|tell)", re.I)
 
 
@@ -145,7 +139,7 @@ def tasks() -> list[Task]:
                 a["args"]["amount"] = round(sum(price[i] for i in a["args"]["item_ids"]), 2)
         if raw["id"] not in held:
             user_id = _customer(raw, db["users"], db["orders"])
-            text = _introduce(db["users"][user_id], first_person(about))
+            text = first_person(about)
             out.append(Task(raw["id"], user_id, text, actions))
     return out
 
@@ -157,7 +151,6 @@ class Oracle:
 
     def __init__(self, task: Task, spoil: str = ""):
         self.todo, self.bound = deepcopy(task.actions), []
-        self.user_id = task.user_id
         if spoil == "skip" and self.todo:
             self.todo.pop()
         elif spoil == "wrong_value" and self.todo:
@@ -184,8 +177,6 @@ class Oracle:
             return AIMessage("Everything you asked for is taken care of.")
         name, args = self.todo[0]["name"], self.todo[0]["args"]
         if name in self.bound:
-            if name == "modify_user_address":                 # nobody is signed in, so the agent has to say who
-                args = {**args, "user_id": self.user_id}
             return AIMessage("", tool_calls=[{"name": name, "args": args, "id": new_id("call")}])
         if f"ask_{OWNER[name]}" in self.bound:
             return AIMessage("", tool_calls=[{"name": f"ask_{OWNER[name]}", "args": {"request": "next step"},
@@ -194,44 +185,81 @@ class Oracle:
 
 
 # ---------------------------------------------------------------- running
-@cache
-def _search():
-    return build_search(Settings.from_env())
+def fresh_shop(folder: pathlib.Path) -> pathlib.Path:
+    path = folder / "seed.sqlite"
+    p = build(Settings(sqlite_path=str(path)))
+    load(p.storage.table, p.search, tenants=(SHOP,))
+    p.storage.table.db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    return path
 
 
-def _account(store: Store, user_id: str) -> dict:
-    """The customer and all their orders."""
-    user = store.users[user_id]
-    return {"user": user, **{o: store.orders[o] for o in user["orders"]}}
+def _facts(item: dict) -> dict:
+    drop = ("pk", "sk", "v", "placed_at", "delivered_at")
+    return json.loads(json.dumps({k: v for k, v in item.items() if k not in drop}), parse_int=float)
 
 
-def _expected(task: Task) -> tuple[list[dict], dict]:
+def _expected(task: Task, table, shop: str = SHOP) -> tuple[list[dict], dict]:
     """The changes that should succeed and the account after them, worked out
     without any agent. A few answer keys contain a change the shop must refuse."""
-    store, works = Store(), []
+    works = []
+    user = table.get(f"T#{shop}", f"USER#{task.user_id}")
+    orders = {o: table.get(f"T#{shop}", f"ORDER#{o}") for o in user["orders"]}
+    products = {p["product_id"]: p for p in table.query(f"T#{shop}", "PRODUCT#")}
     for a in task.actions:
+        order = orders.get(a["args"].get("order_id"))
         try:
-            store.change(a["name"], {**a["args"], "user_id": task.user_id})
+            done = plan(a["name"], a["args"], order=order, user=user, products=products)
         except NotPossible:
             continue
         works.append(a)
-    return works, _account(store, task.user_id)
+        user = done.user or user
+        if done.order:
+            orders[done.order["order_id"]] = done.order
+    return works, {"user": _facts(user), **{o: _facts(v) for o, v in orders.items()}}
 
 
-def run_task(task: Task, model: str = "oracle", spoil: str = "", make=make_team, turns: int = 4) -> Result:
-    store, start, result = Store(), time.time(), Result(task)
-    result.expected, expected = _expected(task)
-    chat = (Chat(Settings(), store, _search(), Oracle(task, spoil), make) if model == "oracle"
-            else Chat(Settings.from_env(model=model), store, _search(), make=make))
-    reply = chat.say(task.message)
-    for _ in range(turns - 1):
-        if not ASKS.search(reply.text):
-            break
-        reply = chat.say(answer(task))
-    result.calls = [tidy(s["tool"], s["args"]) for s in chat.desk.log if s["tool"] in WRITES and s["result"].startswith("DONE")]
-    result.state_ok, result.reply = _account(store, task.user_id) == expected, reply.text
-    result.seconds = time.time() - start
-    return result
+def _changes(result: Result, table, runs: list[dict], shop: str = SHOP) -> None:
+    """What the agents really changed."""
+    for r in runs:
+        pk = f"T#{shop}#R#{r['id']}"
+        result.calls += [tidy(e["data"]["tool"], e["data"]["args"]) for e in table.query(pk, "EV#")
+                         if e["kind"] == "tool_result" and e["data"]["tool"] in WRITES
+                         and e["data"]["result"].startswith("DONE")]
+
+
+def _account(table, user_id: str, shop: str = SHOP) -> dict:
+    """The customer and all their orders, as they are now."""
+    user = table.get(f"T#{shop}", f"USER#{user_id}")
+    return {"user": _facts(user), **{o: _facts(table.get(f"T#{shop}", f"ORDER#{o}")) for o in user["orders"]}}
+
+
+def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str = "", turns: int = 4) -> Result:
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / "shop.sqlite"
+        shutil.copy(seed, path)
+        cfg = {"sqlite_path": str(path)}
+        if model == "oracle":
+            player = Oracle(task, spoil)
+            p = build(Settings(**cfg), model_factory=lambda n: player)
+        else:
+            p = build(Settings.from_env(model=model, **cfg))
+        table, start = p.storage.table, time.time()
+        result = Result(task)
+        result.expected, expected = _expected(task, table)
+        run = p.runs.start(SHOP, task.user_id, task.message)
+        all_runs, conversation = [run], None
+        for _ in range(turns * 4):
+            p.engine.work(SHOP, run["id"])
+            run = p.runs.get(SHOP, run["id"])
+            if len(all_runs) >= turns or not ASKS.search(run.get("reply", "")):
+                break
+            conversation = p.runs.conversation(SHOP, task.user_id, run["conversation_id"])
+            run = p.runs.start(SHOP, task.user_id, answer(task), conversation)
+            all_runs.append(run)
+        _changes(result, table, all_runs)
+        result.state_ok, result.reply = _account(table, task.user_id) == expected, run.get("reply", "")
+        result.seconds = time.time() - start
+        return result
 
 
 def save(name: str, model: str, results: list[Result]) -> None:
@@ -251,14 +279,14 @@ def main() -> int:
     ap.add_argument("--model", default="oracle")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--spoil", default="", choices=["", "skip", "wrong_value"])
-    ap.add_argument("--one-agent", action="store_true", help="all tools in one agent instead of the team")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--save", default="", help="keep the results for the report page, under this name")
     a = ap.parse_args()
     todo = tasks()[:a.limit or None]
-    make = make_one_agent if a.one_agent else make_team
-    with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-        results = list(pool.map(lambda t: run_task(t, a.model, a.spoil, make), todo))
+    with tempfile.TemporaryDirectory() as folder:
+        seed = fresh_shop(pathlib.Path(folder))
+        with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
+            results = list(pool.map(lambda t: run_task(t, seed, a.model, a.spoil), todo))
     for r in results:
         if not r.passed:
             print(f"FAIL {r.task.id:>4}  tools {'ok ' if r.tools_ok else 'BAD'}  state {'ok ' if r.state_ok else 'BAD'}  {r.reply[:90]!r}")

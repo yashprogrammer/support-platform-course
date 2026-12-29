@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Admin · KNA</title><link rel="icon" href="/logo.svg">
+<!--theme-->
+<style>
+#app{display:block;overflow:auto;padding:28px clamp(16px,5%,56px) 48px}#app>*{max-width:900px;margin-inline:auto}
+#docs{margin-bottom:40px}#app h2{font-size:21px;letter-spacing:-.02em}#app h2+p{color:var(--soft);margin:2px auto 16px}
+#agents{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:12px;margin-bottom:40px}
+.agent{display:flex;gap:13px;align-items:center;padding:15px 16px;border:1px solid var(--line);border-radius:14px}.agent>div{flex:1;min-width:0}.agent b{font-weight:650}
+.agent.off{background:var(--sunk)}.agent.off .face{background:#c3cad6;color:#fff}
+.switch{position:relative;flex:none;width:46px;height:28px;padding:0;border:0;border-radius:99px;background:#7d879a;transition:background .15s}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .15s}
+.switch[aria-checked=true]{background:var(--ai)}.switch[aria-checked=true]::after{transform:translateX(18px)}
+.wide{overflow-x:auto;border:1px solid var(--line);border-radius:14px}table{border-collapse:collapse;width:100%}
+td,th{text-align:left;padding:10px 16px;border-bottom:1px solid var(--line)}tr:last-child td{border-bottom:0}th{font-size:13px;font-weight:600;color:var(--soft)}
+td:last-child{text-align:right;white-space:nowrap}td:first-child>span{display:flex;align-items:center;gap:11px;font-weight:550}td .field{min-height:34px;padding:4px 8px}
+form{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin-top:16px}
+#fresh{margin-top:14px;padding:13px 16px;border-radius:14px;background:var(--person-tint);border:1px solid var(--person-line);overflow-wrap:anywhere}
+@media(max-width:600px){td,th{padding:9px 10px}}
+</style>
+</head>
+<body>
+<!--icons-->
+<nav class="rail" aria-label="Pages"><a class="logo" href="/admin" aria-label="KNA"><svg aria-hidden="true"><use href="#i-logo"/></svg></a></nav>
+<div class="page">
+  <header class="top"><h1 class="brand"><b>KNA</b><span class="small"><span id="shop"></span>Admin</span></h1>
+    <div class="who">
+      <select id="tenant" aria-label="Shop"><option value="urban-nest">Urban Nest</option><option value="everyday-store">Everyday Store</option></select>
+      <select id="user" aria-label="Signed in as"><option value="ada">Ada, admin</option></select>
+    </div></header>
+  <main class="sheet" id="app" hidden data-title="Admin" data-text="Sign in to switch agents on or off and manage logins.">
+    <h2>AI agents</h2><p>An agent that is off stops at once, in this shop only.</p>
+    <div id="agents"></div>
+    <h2>People</h2><p>A blocked person is locked out at once, even if they are signed in.</p>
+    <div class="wide"><table id="people"></table></div>
+    <form id="add"><label class="stack">Name <input class="field" id="name" required maxlength="20" autocomplete="off"></label>
+      <label class="stack">Role <select class="field" id="role"></select></label><button class="btn go">Add staff login</button></form>
+    <div id="fresh" role="status" hidden></div>
+  </main>
+</div>
+<div id="toast" role="status"></div>
+<script src="/signin.js"></script>
+<script>
+let token = "", me = null;
+const row = (...cells) => { const tr = el("tr"); for (const c of cells) { const td = el("td"); td.append(c); tr.append(td); } return tr; };
+const ROLES = {admin: "Admin"};
+const AGENTS = {supervisor: ["Supervisor", "Reads each message and picks the right agent. Off means the whole assistant is off."],
+  order_agent: ["Order agent", "Orders, addresses, products and parcels"], refund_agent: ["Refund agent", "Returns, refunds, exchanges and cancellations"],
+  knowledge_agent: ["Knowledge agent", "Questions answered from the help centre"]};
+for (const [k, v] of Object.entries(ROLES)) $("role").append(new Option(v, k));
+async function login() {
+  me = null; $("fresh").hidden = true; token = await signIn(); if (!token) return;
+  me = await welcome(); if (me) { $("shop").textContent = me.shop + " · "; await load(); }
+}
+async function load() {
+  const [agents, people] = await Promise.all([api("/v1/agents"), api("/v1/people")]);
+  $("agents").replaceChildren(...agents.map(a => {
+    const [name, about] = AGENTS[a.agent], card = el("div", "agent" + (a.enabled ? "" : " off")), text = el("div"), b = el("button", "switch"); text.append(el("b", "", name), el("p", "small", about));
+    b.setAttribute("role", "switch"); b.setAttribute("aria-checked", a.enabled); b.setAttribute("aria-label", name); b.title = a.enabled ? "On" : "Off";
+    b.onclick = () => change(b, "/v1/agents/" + a.agent, {enabled: !a.enabled}, `${name} is ${a.enabled ? "off" : "on"}.`);
+    card.append(face("ai"), text, el("span", "small", a.enabled ? "On" : "Off"), b); return card; }));
+  const head = el("tr"); head.append(...["Login", "Role", "Status", ""].map(t => el("th", "", t)));
+  $("people").replaceChildren(head, ...people.map(p => {
+    const self = p.user_id === me.user, path = "/v1/people/" + encodeURIComponent(p.user_id), who = el("span"); let role = "Customer"; who.append(face(p.role === "customer" ? "" : "person", p.login), p.login);
+    if (p.role !== "customer") { role = el("select", "field"); role.setAttribute("aria-label", `Role of ${p.login}`); role.disabled = self; for (const [k, v] of Object.entries(ROLES)) role.append(new Option(v, k, false, k === p.role));
+      role.onchange = () => change(role, path, {role: role.value}, `${p.login} is now: ${ROLES[role.value]}.`); }
+    const b = button("tiny" + (p.active ? " no" : ""), p.active ? "Block" : "Unblock", () => change(b, path, {active: !p.active}, `${p.login} is ${p.active ? "blocked" : "welcome again"}.`)); b.setAttribute("aria-label", `${b.textContent} ${p.login}`);
+    return row(who, role, el("span", "pill " + (p.active ? "good" : "bad"), p.active ? "Active" : "Blocked"), self ? el("span", "small", "This is you") : b); }));
+}
+async function change(control, path, body, done) { control.disabled = true; try { await api(path, body); say(done); } catch (e) { say(e.message); } await load().catch(e => say(e.message)); }
+$("add").onsubmit = async e => {
+  e.preventDefault(); $("fresh").hidden = true;
+  try {
+    const d = await api("/v1/people", {name: $("name").value, role: $("role").value}); $("name").value = "";
+    $("fresh").textContent = d.password ? `${d.login} can sign in once with this password: ${d.password} . Pass it on now, it is not shown again. The sign-in page then asks for a new one.` : `${d.login} is added. On a laptop there are no passwords, and the sign-in list shows only the demo people.`;
+    $("fresh").hidden = false; await load();
+  } catch (err) { say(err.message); }
+};
+$("tenant").onchange = () => login().catch(e => say(e.message)); login().catch(e => say(e.message));
+</script>
+</body>
+</html>

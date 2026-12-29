@@ -1,26 +1,29 @@
-"""The help centre: search with re-ranking.
+"""The help centre: versioned documents and search with re-ranking.
 
-Each article is split into its sections. A search compares the question with all
-of them, takes the closest 50, and a second model puts the best 5 in order.
+  add       save one document's parts and vectors. Nobody finds them yet
+  go_live   switch the shop to a new list of documents in one write
+  find      closest 50 parts in this shop's live documents → re-rank → best 5
 
-Notes for staff are left out when the articles are loaded, so an internal note
-can never be quoted to a customer.
+Every key starts with the shop, and each hit's audience is checked again
+before it is used, so an internal note can never be quoted to a customer.
 """
 from __future__ import annotations
 
 import hashlib
 import math
-import pathlib
 import re
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property, lru_cache
+from functools import lru_cache
 from typing import Protocol
 
 import numpy as np
 
-from ..core.config import SHOP, Settings
+from ..core import keys
+from ..core.clock import now, stamp
+from ..core.config import Settings
+from ..core.ports import Put, Table
+from ..core.tenants import TENANTS
 
 
 @dataclass(frozen=True)
@@ -107,32 +110,113 @@ def split(doc: str, text: str) -> list[dict]:
     return chunks
 
 
+class Index(Protocol):
+    """Where the parts of each document and their vectors live."""
+    def save(self, tenant: str, doc: str, chunks: list[dict], vectors: np.ndarray) -> None: ...
+    def read(self, tenant: str, doc: str, count: int) -> list[dict]: ...
+    def nearest(self, tenant: str, docs: list[str], vector: np.ndarray, audience: str, k: int) -> list[dict]: ...
+
+
+class TableIndex:
+    """In our own table, compared in memory. Fine for a few hundred articles."""
+
+    def __init__(self, table: Table):
+        self.table = table
+        self._loaded: dict[tuple[str, str], tuple[list[dict], np.ndarray]] = {}
+
+    def save(self, tenant, doc, chunks, vectors):
+        items = [{"pk": keys.docs(tenant, doc), "sk": f"CHUNK#{i:04d}", **c,
+                  "vector": [round(float(x), 6) for x in vec]}
+                 for i, (c, vec) in enumerate(zip(chunks, vectors, strict=True))]
+        for i in range(0, len(items), 25):
+            self.table.write(*(Put(x, force=True) for x in items[i:i + 25]))
+        if len(self.table.query(keys.docs(tenant, doc), "CHUNK#")) != len(chunks):
+            raise RuntimeError("The document is incomplete, so it can't go live")
+
+    def read(self, tenant, doc, count):
+        return self.table.query(keys.docs(tenant, doc), "CHUNK#")
+
+    def nearest(self, tenant, docs, vector, audience, k):
+        self._loaded = {key: v for key, v in self._loaded.items() if key[0] != tenant or key[1] in docs}
+        for doc in docs:
+            if (tenant, doc) not in self._loaded:
+                found = self.read(tenant, doc, 0)
+                self._loaded[tenant, doc] = found, np.array([c["vector"] for c in found], dtype=np.float32)
+        have = [self._loaded[tenant, d] for d in docs if self._loaded[tenant, d][0]]
+        if not have:
+            return []
+        chunks, vectors = [c for part, _ in have for c in part], np.vstack([v for _, v in have])
+        closeness = vectors @ vector
+        order = [i for i in np.argsort(-closeness) if chunks[i]["audience"] == audience][:k]
+        return [{**chunks[i], "closeness": float(closeness[i])} for i in order]
+
+
 class Search:
-    """All articles for customers, compared in memory. Fine for a few hundred of them."""
+    def __init__(self, table: Table, models: Models, index: Index | None = None):
+        self.table, self._models, self.index = table, models, index or TableIndex(table)
 
-    def __init__(self, models: Callable[[], Models], folder: pathlib.Path = SHOP / "docs"):
-        self._load = models
-        parts = [c for p in sorted(folder.glob("*.md")) for c in split(p.stem, p.read_text())]
-        self.parts = [c for c in parts if c["audience"] == "customer"]
-
-    @cached_property
+    @property
     def models(self) -> Models:
-        """Loaded at the first search."""
-        return self._load()
+        """Loaded at the first search: most requests never need them."""
+        if callable(self._models):
+            self._models = self._models()
+        return self._models
 
-    @cached_property
-    def vectors(self) -> np.ndarray:
-        return self.models.embed([f"{c['title']}\n{c['text']}" for c in self.parts])
+    # ------------------------------------------------------------ documents
+    def add(self, tenant: str, doc: str, chunks: list[dict]) -> None:
+        """Save one document. Nobody finds it until it is on the live list."""
+        vectors = self.models.embed([f"{c['title']}\n{c['text']}" for c in chunks])
+        self.index.save(tenant, doc, chunks, vectors)
 
-    def find(self, query: str, *, first: int = 50, best: int = 5, rerank: bool = True) -> list[Hit]:
-        closeness = self.vectors @ self.models.embed([query])[0]
-        picked = [(self.parts[i], float(closeness[i])) for i in np.argsort(-closeness)[:first]]
+    # ------------------------------------------------------------ the live list
+    def live(self, tenant: str) -> list[str]:
+        item = self.table.get(keys.shop(tenant), "DOCS") or {}
+        return item["docs"] if "docs" in item else [item["version"]] if item else []
+
+    def go_live(self, tenant: str, docs: list[str], what: str) -> str:
+        """Switch to this list in one write. Two people at once: the second gets a Conflict."""
+        before = self.table.get(keys.shop(tenant), "DOCS") or {"pk": keys.shop(tenant), "sk": "DOCS"}
+        version = "v" + keys.digest(tenant, sorted(docs))
+        self.table.write(Put({**before, "docs": docs, "version": version, "at": now()}),
+                         Put({"pk": keys.shop(tenant), "sk": f"RELEASE#{stamp()}", "docs": docs, "what": what, "at": now()}, force=True))
+        return version
+
+    def id_of(self, name: str, text: str) -> str:
+        return f"{name}-{keys.digest(type(self.models).__name__, type(self.index).__name__, text)[:8]}"
+
+    def publish(self, tenant: str, docs: dict[str, str]) -> str:
+        """Make these articles, and only these, the live ones."""
+        if not docs:
+            raise ValueError("No documents to publish")
+        for name, text in docs.items():
+            self.add(tenant, self.id_of(name, text), split(name, text))
+        return self.go_live(tenant, [self.id_of(n, t) for n, t in sorted(docs.items())], "loaded the shop's articles")
+
+    @staticmethod
+    def folder(tenant: str) -> dict[str, str]:
+        return {p.stem: p.read_text() for p in (TENANTS[tenant].folder / "docs").glob("*.md")}
+
+    def publish_folder(self, tenant: str) -> str:
+        return self.publish(tenant, self.folder(tenant))
+
+    def version(self, tenant: str) -> str:
+        """Changes with every change of the live list."""
+        return (self.table.get(keys.shop(tenant), "DOCS") or {}).get("version", "")
+
+    # ------------------------------------------------------------ searching
+    def find(self, tenant: str, query: str, *, audience: str = "customer", first: int = 50,
+             best: int = 5, rerank: bool = True) -> list[Hit]:
+        picked = self.index.nearest(tenant, self.live(tenant), self.models.embed([query])[0], audience, first)
+        if not picked:
+            return []
         if rerank:
-            scores = self.models.rerank(query, [f"{c['title']}\n{c['text']}" for c, _ in picked])
-            picked = sorted(((c, s) for (c, _), s in zip(picked, scores, strict=True)), key=lambda x: -x[1])
+            scores = self.models.rerank(query, [f"{c['title']}\n{c['text']}" for c in picked])
+            ranked = sorted(zip(picked, scores, strict=True), key=lambda x: -x[1])[:best]
+        else:
+            ranked = [(c, c["closeness"]) for c in picked][:best]
         return [Hit(c["doc"], c["title"], c["text"], float(s), not rerank or s >= self.models.strong_at)
-                for c, s in picked[:best]]
+                for c, s in ranked if c["audience"] == audience]          # checked again before use
 
 
-def build_search(cfg: Settings) -> Search:
-    return Search(lambda: load_models(cfg.search_models, cfg.search_cache_dir))
+def build_search(cfg: Settings, table: Table) -> Search:
+    return Search(table, lambda: load_models(cfg.search_models, cfg.search_cache_dir))

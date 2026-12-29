@@ -9,13 +9,18 @@ from dotenv import load_dotenv
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
-SHOP = ROOT / "data" / "shops" / "everyday-store"         # one shop for now
+DEV_SECRET = "local-development-only-not-a-secret"
 
 @dataclass(frozen=True)
 class Settings:
     """Field `model_fallback` is read from MODEL_FALLBACK, and so on.
     The defaults run fully offline: no keys, no cloud."""
 
+    app_env: str = "dev"                  # dev | prod
+    # storage
+    sqlite_path: str = str(ROOT / "data" / "support.sqlite")
+    # identity
+    jwt_secret: str = DEV_SECRET
     # models: fake | provider:model
     model: str = "fake"
     model_effort: str = ""                # reasoning effort, for models that have it
@@ -26,6 +31,8 @@ class Settings:
     # parcel tracking from another company, over MCP ("" = the pretend one in servers/)
     courier_mcp_url: str = ""
     courier_mcp_key: str = ""
+    # requests
+    requests_per_min: int = 120          # per signed-in user
     trace: str = ""                       # langfuse | "" (off)
 
     @classmethod
@@ -36,3 +43,16 @@ class Settings:
             if raw not in (None, ""):
                 values[f.name] = type(f.default)(raw)
         return cls(**{**values, **override})
+
+    def problems(self) -> list[str]:
+        """Fine on a laptop, unsafe in production. Checked at startup."""
+        if self.app_env != "prod":
+            return []
+        issues = []
+        if self.jwt_secret == DEV_SECRET:
+            issues.append("JWT_SECRET is the development one")
+        if self.model == "fake":
+            issues.append("MODEL is fake")
+        if not self.courier_mcp_url.startswith("https://"):
+            issues.append("COURIER_MCP_URL is not an https address")
+        return issues

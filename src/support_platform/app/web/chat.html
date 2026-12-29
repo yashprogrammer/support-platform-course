@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Customer chat · KNA</title><link rel="icon" href="/logo.svg">
+<!--theme-->
+<style>
+#app{grid-template-columns:264px minmax(0,1fr) 296px}
+#chats .item{padding:8px 10px}
+.order{padding:13px;border:1px solid var(--line);border-radius:14px;margin:0 0 10px}
+.order .line{display:flex;justify-content:space-between;gap:8px;font-weight:600;font-variant-numeric:tabular-nums}
+.order p{margin:3px 0 9px;font-size:14px;color:var(--soft);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.order .row{margin-top:10px}
+#gift{display:flex;align-items:center;gap:12px;margin:0 0 14px;padding:13px;border-radius:14px;background:var(--ai-tint);color:var(--ai-deep)}
+#gift b{display:block;font-size:20px;line-height:1.2;font-variant-numeric:tabular-nums}#gift .icon{width:26px;height:26px}
+.hello{margin:auto;max-width:560px;text-align:center;padding:20px 0}
+.hello svg{width:64px;height:64px;margin-bottom:12px}.hello h2{font-size:28px;line-height:1.2;letter-spacing:-.025em;font-weight:700;text-wrap:balance}
+.hello p{margin:8px auto 22px;color:var(--soft);max-width:44ch}.hello .row{justify-content:center}
+.ask{width:min(520px,100%);padding:16px 18px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--sheet);box-shadow:var(--lift)}.ask h3{font-size:16px;line-height:1.4}
+.steps{list-style:none;margin:0;padding:10px 15px;border-radius:18px 18px 18px 5px;background:var(--sunk);font-size:14px;color:var(--soft)}
+.steps li{display:flex;gap:9px;align-items:center;padding:1px 0}.steps .icon{width:15px;height:15px;color:var(--good);stroke-width:2.4}
+.steps li:last-child{color:var(--ink)}.steps li:last-child::before{content:"";width:9px;height:9px;margin:0 3px;flex:none;border-radius:50%;background:var(--ai);animation:beat 1.1s ease-in-out infinite alternate}
+@keyframes beat{to{opacity:.25;transform:scale(.7)}}
+#offer{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:0 clamp(14px,4%,44px) 10px;padding:10px 10px 10px 16px;border-radius:14px;background:var(--person-tint);border:1px solid var(--person-line)}
+.phone{display:none}
+@media(max-width:1080px){#app{grid-template-columns:232px minmax(0,1fr) 260px}}
+@media(max-width:900px){
+  #app{grid-template-columns:1fr;position:relative}#app .col+.col{border-left:0}.phone{display:grid}
+  #side,#shop-side{display:none;position:absolute;inset:0;z-index:2;background:var(--sheet)}#app[data-open=side] #side,#app[data-open=orders] #shop-side{display:flex}
+  .bar{padding:0 12px}#person{padding:6px 11px}
+}
+</style>
+</head>
+<body>
+<!--icons-->
+<nav class="rail" aria-label="Pages"><a class="logo" href="/" aria-label="KNA"><svg aria-hidden="true"><use href="#i-logo"/></svg></a></nav>
+<div class="page">
+  <header class="top"><h1 class="brand"><b id="shop">KNA</b><span class="small">Supported by KNA</span></h1>
+    <div class="who">
+      <select id="tenant" aria-label="Shop"><option value="urban-nest">Urban Nest</option><option value="everyday-store">Everyday Store</option></select>
+      <select id="user" aria-label="Signed in as"><option value="chen_silva_7485">Chen Silva</option><option value="fatima_anderson_7445">Fatima Anderson</option><option value="isabella_brown_3584">Isabella Brown</option></select>
+    </div></header>
+  <main class="sheet" id="app" hidden data-title="How can we help?" data-text="Sign in to ask a question, follow a parcel or return an order.">
+    <aside class="col" id="side" aria-label="Your chats">
+      <div class="bar"><h2 class="grow">Your chats</h2><button class="btn tiny" id="new" type="button"><svg class="icon"><use href="#i-plus"/></svg>New chat</button><button class="round plain phone" data-show="" aria-label="Close"><svg class="icon"><use href="#i-back"/></svg></button></div>
+      <div class="scroll" id="chats"></div>
+    </aside>
+    <section class="col" aria-label="Chat">
+      <div class="bar"><button class="round plain phone" data-show="side" aria-label="Your chats"><svg class="icon"><use href="#i-list"/></svg></button>
+        <span id="face"></span><div class="grow"><h2 id="name">AI assistant</h2><span class="small" id="status"></span></div>
+        <button class="round plain phone" data-show="orders" aria-label="Your orders"><svg class="icon"><use href="#i-box"/></svg></button></div>
+      <div class="log" id="log" aria-live="polite"></div>
+      <div class="compose"><form id="form"><textarea id="text" rows="1" aria-label="Your message" placeholder="Write a message"></textarea><button class="round" id="send" aria-label="Send"><svg class="icon"><use href="#i-send"/></svg></button></form></div>
+    </section>
+    <aside class="col" id="shop-side" aria-label="Your orders">
+      <div class="bar"><h2 class="grow">Your orders</h2><button class="round plain phone" data-show="" aria-label="Close"><svg class="icon"><use href="#i-back"/></svg></button></div>
+      <div class="scroll"><div id="gift" hidden><svg class="icon"><use href="#i-gift"/></svg><span><b id="balance"></b>Gift card balance</span></div><div id="orders"></div></div>
+    </aside>
+  </main>
+</div>
+<div id="toast" role="status"></div>
+<script src="/signin.js"></script><script src="/reply.js"></script>
+<script>
+let token = "", me = null, conv = null, shown = "", busy = false;
+let latest = null;                                                  // the chat as last loaded
+const show = panel => $("app").dataset.open = panel;                 // small screens: one column at a time
+document.querySelectorAll("[data-show]").forEach(b => b.onclick = () => show(b.dataset.show));
+async function login() {
+  token = await signIn(); if (!token) return;
+  conv = null; me = await welcome(); if (!me) return;
+  $("shop").textContent = me.shop; shown = ""; show(""); draw(null);
+  await Promise.all([orders(), chats()]);
+}
+// ---- the sides
+const STATUS = s => s.startsWith("delivered") ? "good" : s.startsWith("cancelled") ? "bad" : /request/.test(s) ? "person" : "ai";
+async function orders() {
+  const [list, cards] = await Promise.all([api("/v1/orders"), api("/v1/gift-cards")]);
+  $("gift").hidden = !cards.length; $("balance").textContent = cards.map(c => c.balance).join(" and ");
+  $("orders").replaceChildren(...list.map(o => {
+    const card = el("article", "order"), line = el("div", "line"), row = el("div", "row"), days = o.delivered_at && Math.floor((Date.now() / 1000 - o.delivered_at) / 86400);
+    const start = (label, text) => row.append(button("tiny", label, () => { show(""); $("text").value = text; grow(); $("text").focus(); }));
+    line.append(el("span", "", o.id), el("span", "", o.total)); card.append(line, el("p", "", o.items.join(", ")), el("span", "pill " + STATUS(o.status), o.status[0].toUpperCase() + o.status.slice(1)));
+    if (days && o.status === "delivered") card.append(" ", el("span", "small", days === 1 ? "yesterday" : `${days} days ago`));
+    if (["delivered", "processed"].includes(o.status)) start("Track", `Where is the parcel for my order ${o.id}?`);
+    if (o.status === "delivered") start("Return", `I want to return order ${o.id}`);
+    if (o.status === "pending") { start("Change", `I want to change my order ${o.id}: `); start("Cancel", `Please cancel my order ${o.id}, I no longer need it`); }
+    if (row.children.length) card.append(row); return card;
+  }));
+  if (!list.length) $("orders").append(el("p", "none", "No orders yet."));
+}
+async function chats() {
+  const list = await api("/v1/conversations");
+  $("chats").replaceChildren(...list.map(c => {
+    const b = el("button", "item"), text = el("span"); text.append(el("b", "", c.title), el("small", "", when(c.at))); b.append(text); b.setAttribute("aria-current", c.id === conv);
+    b.onclick = () => { conv = c.id; shown = ""; show(""); refresh().catch(fail); chats(); }; return b; }));
+  if (!list.length) $("chats").append(el("p", "none", "Your chats appear here."));
+}
+// ---- the chat
+function hello() {
+  const box = el("div", "hello"), logo = icon("logo"), row = el("div", "row"), name = me.user.split("_")[0]; logo.removeAttribute("class");
+  for (const q of ["What is your return policy?", "How long does delivery take?", "Show me all my orders with prices"]) row.append(button("", q, () => send(q)));
+  box.append(logo, el("h2", "", `Hello ${name[0].toUpperCase() + name.slice(1)}, how can we help?`), el("p", "", "Our AI assistant knows the shop and your orders."), row); return box;
+}
+function turn(m) {
+  if (m.role === "update") return el("p", "news", m.text);
+  const mine = m.role === "customer", staff = m.role === "staff", t = el("div", "turn" + (mine ? " mine" : staff ? " person" : "")), body = el("div");
+  if (!mine) t.append(face(staff ? "person" : "ai", m.by));
+  body.append(el("p", "by", [mine ? "" : staff ? `${m.by} from the team` : "Assistant", when(m.at)].filter(Boolean).join(" · ")), m.role === "assistant" ? showReply(m.text, m.sources || []) : el("div", "m", m.text));
+  t.append(body); return t;
+}
+function draw(data, steps) {
+  const log = $("log"); log.replaceChildren(); head(data); if (!data) return log.append(hello());
+  data.messages.forEach(m => log.append(turn(m)));
+  if (steps) {
+    const t = el("div", "turn"), ul = el("ul", "steps"); t.append(face("ai"), ul); log.append(t);
+    steps.forEach((s, i) => { const li = el("li"); if (i < steps.length - 1) li.append(icon("check")); li.append(s); ul.append(li); });
+  }
+  log.scrollTop = log.scrollHeight;
+}
+function head() { $("face").replaceChildren(face("ai")); $("status").textContent = "Usually answers within a minute"; }
+async function refresh(steps) {
+  if (!conv) return; const id = conv, data = await api("/v1/conversations/" + id), key = JSON.stringify([data, steps]);
+  if (id === conv && key !== shown) { shown = key; draw(data, steps); }
+  latest = data;
+  return data;
+}
+// The answer comes back with the request itself, so the page can only wait.
+async function waiting(work, more = []) {
+  busy = true; $("send").disabled = true; draw({messages: [...(conv && latest?.id === conv ? latest.messages : []), ...more], run: {}}, ["Working on it"]);
+  try { await work(); } finally { busy = false; $("send").disabled = false; shown = ""; }
+  await Promise.all([refresh(), orders(), chats()]);
+}
+const fail = e => say(e.message);
+async function send(text) {
+  if (!text || busy) return; $("text").value = ""; grow();
+  try { await waiting(async () => { conv = (await api("/v1/chat", {message: text, conversation_id: conv, send_id: crypto.randomUUID()})).conversation_id; }, [{role: "customer", text, at: Date.now() / 1000}]); } catch (err) { $("text").value = text; fail(err); }
+}
+function grow() { const t = $("text"); t.style.height = ""; t.style.height = Math.min(t.scrollHeight, 140) + "px"; t.style.overflow = t.scrollHeight > 140 ? "auto" : ""; }
+$("form").onsubmit = e => { e.preventDefault(); send($("text").value.trim()); };
+$("text").oninput = grow; $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } };
+$("tenant").onchange = $("user").onchange = () => login().catch(fail);
+$("new").onclick = () => { conv = null; shown = ""; show(""); draw(null); chats(); $("text").focus(); };
+setInterval(() => { if (!busy && conv) refresh().catch(() => {}); }, 3000);
+login().catch(fail);
+</script>
+</body>
+</html>

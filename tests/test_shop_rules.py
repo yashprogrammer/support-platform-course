@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from support_platform.agents.tools import calculate
+from support_platform.agents.toolgate import calculate
 from support_platform.core.config import ROOT
 from support_platform.shop.shop import NotPossible, plan
 

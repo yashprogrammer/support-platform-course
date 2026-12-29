@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from functools import cache
 
+from .keys import digest
+
 _on = False
 
 
@@ -22,8 +24,10 @@ def _handler():
     return CallbackHandler()
 
 
-def traced(chat_id: str) -> dict:
-    """Extra settings for a model call: one trace per message, grouped by chat."""
+def traced(run: dict) -> dict:
+    """Extra run config: one trace per customer message, grouped by chat."""
     if not _on:
         return {}
-    return {"callbacks": [_handler()], "run_name": "support chat", "metadata": {"langfuse_session_id": chat_id}}
+    return {"callbacks": [_handler()], "run_name": "support run", "metadata": {
+        "langfuse_session_id": run["conversation_id"], "langfuse_user_id": digest(run["tenant"], run["user_id"]),
+        "langfuse_tags": [run["tenant"]], "run_id": run["id"]}}

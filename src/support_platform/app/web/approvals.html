@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Support team · KNA</title><link rel="icon" href="/logo.svg">
+<!--theme-->
+<style>
+#app{grid-template-columns:330px minmax(0,1fr)}
+.count{float:right;min-width:22px;padding:0 7px;border-radius:99px;background:#e9edf3;color:var(--ink);text-align:center;font-size:12.5px}
+.empty{margin:auto;max-width:340px;padding:30px;text-align:center;color:var(--soft)}.empty .icon{width:40px;height:40px;stroke-width:1.2;margin-bottom:8px}.empty b{display:block;color:var(--ink);font-size:17px}
+/* The team reads the customer on the left and its own side on the right. */
+.turn.ours{align-self:flex-end;flex-direction:row-reverse}.turn.ours .by{text-align:right}.turn.ours .m{border-radius:18px 18px 5px 18px}.turn.ai .m{background:var(--ai-tint)}
+#refund{padding:26px clamp(16px,5%,56px);overflow:auto}#refund>*{max-width:620px}
+#refund .sum{font-size:40px;line-height:1.1;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums;margin:2px 0 8px}
+#refund .facts{padding:16px 18px;margin:18px 0;border:1px solid var(--line);border-radius:14px}
+#refund label{margin-bottom:12px}.phone{display:none}
+@media(max-width:900px){#app{grid-template-columns:1fr;position:relative}#app .col+.col{border-left:0}#work{display:none;position:absolute;inset:0;background:var(--sheet)}#app.open #work{display:flex}.phone{display:grid}.bar{padding:0 12px}}
+</style>
+</head>
+<body>
+<!--icons-->
+<nav class="rail" aria-label="Pages"><a class="logo" href="/approvals" aria-label="KNA"><svg aria-hidden="true"><use href="#i-logo"/></svg></a></nav>
+<div class="page">
+  <header class="top"><h1 class="brand"><b>KNA</b><span class="small"><span id="shop"></span>Support team</span></h1>
+    <div class="who">
+      <select id="tenant" aria-label="Shop"><option value="urban-nest">Urban Nest</option><option value="everyday-store">Everyday Store</option></select>
+      <select id="user" aria-label="Signed in as"><option value="amy">Amy, approver</option><option value="sam">Sam, senior approver</option></select>
+    </div></header>
+  <main class="sheet" id="app" hidden data-title="Support team" data-text="Sign in to answer customers and decide on refunds.">
+    <section class="col" aria-label="Inbox">
+      <div class="bar"><h2 class="grow">Inbox</h2></div>
+      <div class="scroll">
+        <h3 class="group">Customers who need a person <span class="count" id="n-tickets"></span></h3><div id="tickets"></div>
+        <h3 class="group">Refund approvals <span class="count" id="n-refunds"></span></h3><div id="refunds"></div>
+      </div>
+    </section>
+    <section class="col" id="work" aria-label="Open item">
+      <div class="empty" id="nothing"><svg class="icon"><use href="#i-inbox"/></svg><b>Pick something from the inbox</b>Chats that need a person, and refunds that need a decision.</div>
+      <div class="bar" id="bar" hidden><button class="round plain phone" id="back" aria-label="Back to the inbox"><svg class="icon"><use href="#i-back"/></svg></button><span id="face"></span>
+        <div class="grow"><h2 id="name"></h2><span class="small" id="why"></span></div><button class="btn" id="close" type="button" title="Give the chat back to the assistant"><svg class="icon"><use href="#i-check"/></svg>Finish</button></div>
+      <div class="log" id="lines" tabindex="0" aria-label="The chat" hidden></div>
+      <div class="compose" id="reply" hidden><form id="answer"><textarea id="text" rows="1" aria-label="Your reply" placeholder="Write to the customer"></textarea><button class="round" aria-label="Send reply"><svg class="icon"><use href="#i-send"/></svg></button></form>
+        <p class="small" style="margin:6px 18px 0">The assistant stays quiet until you press Finish.</p></div>
+      <div id="refund" hidden></div>
+    </section>
+  </main>
+</div>
+<div id="toast" role="status"></div>
+<script src="/signin.js"></script><script src="/reply.js"></script>
+<script>
+let token = "", home = false, open = null, seen = {};              // open: {kind: "chat" | "refund", id}
+const changed = (part, data) => { const key = JSON.stringify(data), is = seen[part] !== key; seen[part] = key; return is; };
+const money = c => "$" + (c / 100).toLocaleString("en-US", {minimumFractionDigits: 2});
+const person = id => id.split("_").filter(w => !/^\d+$/.test(w)).map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
+const fail = e => say(e.message);
+async function login() {
+  home = false; pick(null); seen = {}; token = await signIn(); if (!token) return;
+  const me = await welcome(); if (!me) return; home = true; $("shop").textContent = me.shop + " · "; await load();
+}
+async function load() {
+  if (!home) return;
+  const [list, tickets] = await Promise.all([api("/v1/approvals"), api("/v1/tickets")]); if (!home) return;
+  if (open?.kind === "chat" && !tickets.some(t => t.conversation_id === open.id)) { pick(null); say("This chat is back with the assistant."); }
+  if (open?.kind === "refund" && !list.some(a => a.id === open.id)) pick(null);
+  if (changed("inbox", [tickets, list, open])) inbox(tickets, list);
+  if (open?.kind === "chat") await read(tickets.find(t => t.conversation_id === open.id));
+  if (open?.kind === "refund" && changed("refund", open.id)) refund(list.find(a => a.id === open.id));
+}
+function pick(kind, id) {
+  open = kind && {kind, id}; seen.lines = seen.refund = ""; $("text").value = ""; $("lines").replaceChildren();
+  $("nothing").hidden = !!kind; $("bar").hidden = !kind; $("lines").hidden = $("reply").hidden = $("close").hidden = kind !== "chat"; $("refund").hidden = kind !== "refund"; $("app").classList.toggle("open", !!kind);
+  $("face").replaceChildren(); $("name").textContent = $("why").textContent = "";
+}
+// ---- the list on the left
+function item(kind, id, name, line, at, pill) {
+  const b = el("button", "item"), text = el("span"), top = el("span", "line"), low = el("span", "line"); top.append(el("b", "", name), el("span", "small", at)); low.append(el("small", "", line)); low.firstChild.style.flex = 1; if (pill) low.append(el("span", "pill person", pill));
+  text.append(top, low); b.append(face("", name), text); b.setAttribute("aria-current", open?.id === id); b.onclick = () => { pick(kind, id); load().catch(fail); }; return b;
+}
+function inbox(tickets, list) {
+  $("n-tickets").textContent = tickets.length; $("n-refunds").textContent = list.length;
+  $("tickets").replaceChildren(...tickets.map(t => item("chat", t.conversation_id, t.customer, t.reason, when(t.at), t.waiting && "Waiting")));
+  $("refunds").replaceChildren(...list.map(a => item("refund", a.id, person(a.requested_by), `${money(a.cents)} refund`, when(a.at), a.level === 2 && "Senior")));
+  if (!tickets.length) $("tickets").append(el("p", "none", "Nobody is waiting for a person.")); if (!list.length) $("refunds").append(el("p", "none", "Nothing is waiting for approval."));
+}
+// ---- one chat
+async function read(t) {
+  const id = open.id, chat = await api("/v1/tickets/" + id); if (id !== open?.id || !changed("lines", chat.messages)) return;
+  $("face").replaceChildren(face("", chat.customer)); $("name").textContent = chat.customer; $("why").textContent = t.reason;
+  $("lines").replaceChildren(...chat.messages.map(m => {
+    if (m.role === "update") return el("p", "news", m.text);
+    const cls = m.role === "customer" ? "" : m.role === "staff" ? " ours person" : " ours ai", who = m.role === "customer" ? chat.customer : m.role === "staff" ? m.by : "Assistant";
+    const line = el("div", "turn" + cls), body = el("div"); body.append(el("p", "by", `${who} · ${when(m.at)}`), m.role === "assistant" ? showReply(m.text, []) : el("div", "m", m.text));
+    line.append(face(m.role === "customer" ? "" : m.role === "staff" ? "person" : "ai", who), body); return line; }));
+  $("lines").scrollTop = 1e9;
+}
+$("answer").onsubmit = async e => {
+  e.preventDefault(); const text = $("text").value.trim(), b = e.target.lastElementChild; if (!text || b.disabled) return; b.disabled = true;
+  try { await api(`/v1/tickets/${open.id}/reply`, {text}); $("text").value = ""; grow(); await load(); } catch (err) { fail(err); } b.disabled = false;
+};
+function grow() { const t = $("text"); t.style.height = ""; t.style.height = Math.min(t.scrollHeight, 140) + "px"; t.style.overflow = t.scrollHeight > 140 ? "auto" : ""; }
+$("text").oninput = grow; $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("answer").requestSubmit(); } };
+$("close").onclick = async () => { try { await api(`/v1/tickets/${open.id}/close`, {}); await load(); } catch (e) { fail(e); } };
+$("back").onclick = () => { pick(null); load().catch(fail); };
+// ---- one refund. Everything shown comes from the shop's records, nothing from the AI.
+function refund(a) {
+  const name = person(a.requested_by), label = el("label", "stack", "Reason (the customer sees it if you reject)"), reason = el("input", "field"), row = el("div", "row"); label.append(reason);
+  $("face").replaceChildren(face("", name)); $("name").textContent = name; $("why").textContent = "Refund approval";
+  const decide = approve => async () => { try { const d = await api("/v1/approvals/" + a.id, {approve, reason: reason.value}); say(`${money(a.cents)} for ${name}: ${d.status}.`); pick(null); await load(); } catch (e) { fail(e); } };
+  row.append(button("go", "Approve", decide(true)), button("no", "Reject", decide(false)));
+  const until = el("p", "small", "Answer by " + new Date(a.deadline * 1000).toLocaleString([], {dateStyle: "medium", timeStyle: "short"})); if (a.level === 2) until.prepend(el("span", "pill person", "Senior approver needed"), " ");
+  $("refund").replaceChildren(el("p", "small", "Refund"), el("p", "sum", money(a.cents)), until, facts([["customer", a.requested_by], ...Object.entries(a.facts)]), el("p", "small", "These facts come from the shop's own records. The AI did not write them."), el("br"), label, row);
+}
+$("tenant").onchange = $("user").onchange = () => login().catch(fail); setInterval(() => load().catch(() => {}), 3000); login().catch(fail);
+</script>
+</body>
+</html>
