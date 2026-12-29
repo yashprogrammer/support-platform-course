@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from ..core import keys
 from ..core.clock import now, stamp
-from ..core.journal import message
-from ..core.ports import Conflict, Put, Queue, Table
+from ..core.journal import message, outbox
+from ..core.ports import Conflict, Put, Table
 from ..core.tenants import TENANTS
+from ..integrations.mail import email
 from ..security.identity import Handoff, NotAllowed, Principal
 from .shop import NotPossible, Plan
 
@@ -32,8 +33,8 @@ def request_ops(approval_id: str, who: Handoff, tool: str, args: dict, p: Plan, 
 
 
 class Approvals:
-    def __init__(self, table: Table, queue: Queue):
-        self.table, self.queue = table, queue
+    def __init__(self, table: Table):
+        self.table = table
 
     def waiting(self, who: Principal) -> list[dict]:
         self._staff(who)
@@ -62,18 +63,19 @@ class Approvals:
         a |= {"status": "approved" if approve else "rejected", "decided_by": who.user_id,
               "decided_at": now(), "reason": reason}
         ops = [Put(a)]
-        if not approve:
-            ops.append(message(who.tenant, a["conversation_id"], "update", f"Your request was not approved. Reason: {reason}"))
+        if approve:
+            ops.append(outbox("events", {"type": "approved", "tenant": who.tenant, "id": approval_id}))
+        else:
+            ops += [message(who.tenant, a["conversation_id"], "update", f"Your request was not approved. Reason: {reason}"),
+                    email(who.tenant, a["conversation_id"], "rejected")]
         try:
             self.table.write(*ops)
         except Conflict as e:
             raise NotPossible("Someone already decided this one.") from e
-        if approve:
-            self.queue.send("events", {"type": "approved", "tenant": who.tenant, "id": approval_id})
         return a
 
     def carry_out(self, gate, tenant: str, approval_id: str) -> None:
-        """Runs from the queue after a yes."""
+        """Runs from the queue after a yes. Safe to run twice."""
         pk, sk = keys.shop(tenant), f"APPROVAL#{approval_id}"
         a = self.table.get(pk, sk)
         if a["status"] != "approved":
@@ -81,12 +83,13 @@ class Approvals:
         try:
             gate.commit(a["tool"], a["args"], tenant=tenant, user_id=a["requested_by"],
                         agent=a["agent"], chain=a["conversation_id"],
-                        approval=a)
+                        idempotency=(pk, f"DONE#{approval_id}"), approval=a)
             text = f"Good news: your request was approved. {a['summary']}"
             self.table.write(message(tenant, a["conversation_id"], "update", text))
         except NotPossible as e:                   # the order changed while waiting
             self.table.write(
                 Put({**a, "status": "failed", "reason": str(e)}),
+                email(tenant, a["conversation_id"], "failed"),
                 message(tenant, a["conversation_id"], "update",
                         f"Your request was approved but could not be carried out: {e} "
                         "A person will contact you."))

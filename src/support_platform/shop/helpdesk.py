@@ -16,6 +16,7 @@ from ..core import keys
 from ..core.clock import now
 from ..core.journal import message
 from ..core.ports import Conflict, Put, Table
+from ..integrations.mail import email
 from ..security.identity import NotAllowed, Principal
 from .shop import NotPossible
 
@@ -79,7 +80,9 @@ class Helpdesk:
         t = self._mine(who, conversation_id)
         if not text.strip():
             raise NotPossible("Write a reply first.")
+        first = t.get("waiting", True)                    # one email, not one per line
         self.table.write(message(who.tenant, conversation_id, "staff", text.strip(), by=who.user_id.title()),
+                         *([email(who.tenant, conversation_id, "reply")] if first else []),
                          Put({**t, "waiting": False, "at": now()}, force=True))
 
     def close(self, who: Principal, conversation_id: str) -> None:

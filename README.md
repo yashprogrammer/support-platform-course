@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `11-crash-recovery`.** Its guide is [docs/steps/11-crash-recovery.md](docs/steps/11-crash-recovery.md).
+> **You are looking at branch `12-pay-once`.** Its guide is [docs/steps/12-pay-once.md](docs/steps/12-pay-once.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -96,7 +96,7 @@ The app is in `src/support_platform/`. Each folder has one job:
 | `ai/` | The AI models, and the small yes/no checks |
 | `shop/` | Orders and refunds, approvals, payments, support tickets |
 | `knowledge/` | The help articles: read documents, search them, name the source |
-| `integrations/` | Another company's service: the courier |
+| `integrations/` | Other companies' services: the courier and the emails |
 | `security/` | Who you are and what you may do |
 | `adapters/` | The database and the queue: SQLite |
 | `core/` | What every other folder needs: settings, tracing and more |

@@ -8,7 +8,7 @@ server we do not own:
   * it gets our own key for that company, never a customer's login token,
   * it has a few seconds. Then we go on without it.
 
-Used by courier.py (parcel tracking).
+Used by courier.py (parcel tracking) and mail.py (email).
 """
 from __future__ import annotations
 

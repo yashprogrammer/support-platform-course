@@ -34,6 +34,7 @@ from ..app.platform import build
 from ..app.worker import Worker
 from ..core.config import ROOT, Settings
 from ..core.keys import new_id
+from ..shop.payments import relay
 from ..shop.seed import load
 from ..shop.shop import WRITES, NotPossible, plan
 
@@ -230,14 +231,14 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
             player = Oracle(task, spoil)
             p = build(Settings(**cfg), model_factory=lambda n: player, checks=Checks(SupportRules()))
         else:
-            p = build(Settings.from_env(model=model, **cfg))
+            p = build(Settings.from_env(model=model, email_to="", **cfg))
         table, worker, start = p.storage.table, Worker(p), time.time()
         result = Result(task)
         result.expected, expected = _expected(task, table)
         run = p.runs.start(SHOP, task.user_id, task.message)
         all_runs, conversation = [run], None
         for _ in range(turns * 4):
-            while worker.step("runs"):
+            while relay(table, p.storage.queue) or worker.step("runs"):
                 pass
             run = p.runs.get(SHOP, run["id"])
             if run["status"] == "waiting_confirmation":

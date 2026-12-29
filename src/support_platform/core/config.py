@@ -36,6 +36,12 @@ class Settings:
     # parcel tracking from another company, over MCP ("" = the pretend one in servers/)
     courier_mcp_url: str = ""
     courier_mcp_key: str = ""
+    # email over MCP, sent by Resend. Off without a key or without an address
+    resend_api_key: str = ""
+    email_mcp_url: str = "https://mcp.resend.com/mcp"
+    email_from: str = "onboarding@resend.dev"      # Resend's own; yours needs a domain you own
+    email_to: str = ""                    # every email goes here: the demo customers are not real
+    site_url: str = "http://localhost:8100"
     # uploaded documents, read by LlamaParse. Without a key only .md and .txt work
     llama_cloud_api_key: str = ""
     llama_cloud_url: str = "https://api.cloud.llamaindex.ai"      # Europe: https://api.cloud.eu.llamaindex.ai

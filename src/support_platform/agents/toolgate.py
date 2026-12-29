@@ -3,6 +3,9 @@
 A read:   identity → off switch → policy → owner → untrusted-text check
 A change: identity → off switch → plan from facts → policy → risk check
           → the customer's yes → save everything in one transaction
+
+A change that already happened returns its first result, so running a step
+twice after a crash is harmless.
 """
 from __future__ import annotations
 
@@ -16,9 +19,10 @@ from ..ai.checks import Checks
 from ..core import keys
 from ..core.clock import DAY, now
 from ..core.faults import Faults
-from ..core.journal import event
-from ..core.ports import Check, Conflict, Put, Queue, Table
+from ..core.journal import event, outbox
+from ..core.ports import Check, Conflict, Put, Table
 from ..integrations.courier import Courier, CourierDown
+from ..integrations.mail import AFTER, email
 from ..knowledge.search import Search
 from ..security.gate import ACTIONS, PolicyGate, Ruling
 from ..security.identity import Handoff, Identity, NotAllowed
@@ -54,9 +58,9 @@ Confirm = Callable[[dict], dict]          # shows the plan, returns {"yes": bool
 
 class ToolGate:
     def __init__(self, table: Table, identity: Identity, policy: PolicyGate, checks: Checks,
-                 search: Search, courier: Courier, queue: Queue, faults: Faults | None = None):
+                 search: Search, courier: Courier, faults: Faults | None = None):
         self.table, self.identity, self.policy = table, identity, policy
-        self.checks, self.search, self.courier, self.queue = checks, search, courier, queue
+        self.checks, self.search, self.courier = checks, search, courier
         self.faults = faults or Faults()
 
     # ------------------------------------------------------------ the door
@@ -199,6 +203,10 @@ class ToolGate:
 
     # ------------------------------------------------------------ changing
     def _change(self, who: Handoff, tool: str, args: dict, confirm: Confirm) -> str:
+        pk = keys.run(who.tenant, who.run_id)
+        done_key = f"DONE#{keys.digest(tool, args)}"
+        if done := self.table.get(pk, done_key):
+            return done["result"]                        # this step ran before a crash
         p, order = self._plan(who, tool, args)
         ruling = self._allowed(who, tool, **self._facts(who, order, p))
         if ruling.needs_person:
@@ -214,7 +222,7 @@ class ToolGate:
             return refusal
         try:
             return self.commit(tool, args, tenant=who.tenant, user_id=who.user_id, agent=who.agent,
-                               chain=who.conversation_id, who=who)
+                               chain=who.conversation_id, idempotency=(pk, done_key), who=who)
         except NeedsPerson as e:                         # another refund got in first
             return self._propose(who, tool, args, p, str(e))
 
@@ -269,11 +277,17 @@ class ToolGate:
         return f"NOT DONE: the customer did not agree.{said}"
 
     def commit(self, tool: str, args: dict, *, tenant: str, user_id: str, agent: str, chain: str,
-               who: Handoff | None = None, approval: dict | None = None) -> str:
-        """Save the change. Works from fresh data every time: if anything moved
-        since we read it, the database refuses, and we start again."""
+               idempotency: tuple[str, str], who: Handoff | None = None,
+               approval: dict | None = None) -> str:
+        """Save the change, its refund and its events together.
+
+        Works from fresh data every time. If anything moved since we read it,
+        the database refuses, and we plan and check again from the start.
+        """
         self.faults.hit("before_refund_saved")
         for _ in range(6):
+            if done := self.table.get(*idempotency):
+                return done["result"]
             order = self.table.get(keys.shop(tenant), f"ORDER#{args['order_id']}") if "order_id" in args else None
             user_before = self.table.get(keys.shop(tenant), f"USER#{user_id}")
             p = self._work_out(tenant, user_id, tool, args, order)
@@ -286,22 +300,22 @@ class ToolGate:
             if not ruling.allowed:
                 raise (NeedsPerson if ruling.needs_person else NotPossible)(ruling.reason)
             result = f"DONE: {p.summary}"
-            ops = []
+            ops = [Put({"pk": idempotency[0], "sk": idempotency[1], "result": result})]
             if who:                                      # only the current lease holder may save
                 ops.append(Check(keys.run(tenant, who.run_id), "RUN", {"epoch": who.epoch}))
             if p.order:
                 ops.append(Put(p.order))
             if p.user != user_before:
                 ops.append(Put(p.user))
-            refund = None
             if p.money:
-                refund = self._refund(tenant, user_id, chain, tool, p, approval)
-                ops.append(Put(refund))
+                ops += self._refund_ops(tenant, user_id, chain, tool, p, idempotency, approval)
                 if p.refund_cents and not approval:
                     today["list"].append({"at": now(), "cents": p.refund_cents})
                     ops.append(Put(today))
             if approval:
                 ops.append(Put({**approval, "status": "done"}))
+            if tool in AFTER:
+                ops.append(email(tenant, chain, AFTER[tool], **({"order": args["order_id"]} if p.order else {})))
             try:
                 self.table.write(*ops)
             except Conflict:
@@ -314,19 +328,21 @@ class ToolGate:
                     approval = fresh
                 continue
             self.faults.hit("after_refund_saved")
-            if refund and refund["status"] == "pending":
-                self.queue.send("payments", {"tenant": tenant, "refund_id": refund["id"]})
             return result
         raise ServiceDown("The order system")
 
-    def _refund(self, tenant: str, user_id: str, chain: str, tool: str, p: Plan, approval: dict | None) -> dict:
-        """The refund record. A worker pays it."""
-        refund_id, waiting = keys.new_id("rf"), any(not m["done"] for m in p.money)
-        return {"pk": keys.shop(tenant), "sk": f"REFUND#{refund_id}", "id": refund_id,
-                "user_id": user_id, "conversation_id": chain, "tool": tool,
-                "order_id": (p.order or {}).get("order_id"), "cents": p.refund_cents,
-                "approved_by": (approval or {}).get("decided_by"),
-                "money": p.money, "status": "pending" if waiting else "paid", "at": now()}
+    def _refund_ops(self, tenant, user_id, chain, tool, p: Plan, idempotency, approval) -> list[Put]:
+        """The refund record and the event that will pay it, side by side."""
+        refund_id = "rf_" + keys.digest(tenant, *idempotency)
+        waiting = any(not m["done"] for m in p.money)
+        ops = [Put({"pk": keys.shop(tenant), "sk": f"REFUND#{refund_id}", "id": refund_id,
+                    "user_id": user_id, "conversation_id": chain, "tool": tool,
+                    "order_id": (p.order or {}).get("order_id"), "cents": p.refund_cents,
+                    "money": p.money, "status": "pending" if waiting else "paid", "at": now(),
+                    "approved_by": (approval or {}).get("decided_by")})]
+        if waiting:
+            ops.append(outbox("payments", {"tenant": tenant, "refund_id": refund_id}))
+        return ops
 
     # ------------------------------------------------------------ asking a person
     def _propose(self, who: Handoff, tool: str, args: dict, p: Plan, reason: str) -> str:

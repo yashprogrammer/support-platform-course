@@ -23,6 +23,7 @@ from ..ai.checks import Checks
 from ..ai.models import Models
 from ..core import keys
 from ..core.clock import now
+from ..core.journal import outbox
 from ..core.ports import Conflict, Delete, Files, Put, Queue, Table
 from ..core.tenants import TENANTS
 from ..security.identity import NotAllowed, Principal
@@ -115,8 +116,7 @@ class Library:
             return                                       # the page asked twice
         if not self.files.has(self._original(tenant, d)):
             raise NotPossible("The file did not arrive. Please try again.")
-        self.table.write(Put({**d, "status": "reading", "at": now()}))
-        self.queue.send("documents", {"tenant": tenant, "id": doc})
+        self.table.write(Put({**d, "status": "reading", "at": now()}), outbox("documents", {"tenant": tenant, "id": doc}))
 
     def read(self, tenant: str, doc: str) -> dict:
         """What the assistant would know, exactly as it was read."""

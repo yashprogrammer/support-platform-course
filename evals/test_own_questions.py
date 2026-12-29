@@ -28,7 +28,7 @@ def test_own_question(name, seed, tmp_path):
     case, path = OWN[name], tmp_path / "shop.sqlite"
     shutil.copy(seed, path)
     model = "fake" if MODEL == "oracle" else MODEL
-    p = build(Settings.from_env(model=model, sqlite_path=str(path)) if model != "fake" else Settings(sqlite_path=str(path)))
+    p = build(Settings.from_env(model=model, email_to="", sqlite_path=str(path)) if model != "fake" else Settings(sqlite_path=str(path)))
     table, work = p.storage.table, Worker(p).drain
 
     def orders(user, tenant=URBAN):

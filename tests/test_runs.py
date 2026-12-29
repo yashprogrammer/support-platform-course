@@ -80,6 +80,41 @@ def wait_for(check, seconds=20):
     raise AssertionError("timed out")
 
 
+@pytest.mark.parametrize("point", ["after_first_tool", "before_refund_saved", "after_refund_saved", "after_provider_paid"])
+def test_kill_the_worker_and_the_refund_still_happens_exactly_once(shop, point):
+    """Exit code 137 is what a killed process returns. No cleanup code runs."""
+    order = next(o for o in shop.orders() if o["payment_history"][0]["payment_method_id"].startswith("credit"))
+    order["items"] = order["items"][:1]
+    order["items"][0]["price"] = 99.0
+    from support_platform.core.ports import Put
+    shop.table.write(Put(order))
+    run = shop.p.runs.start("urban-nest", "chen_silva_7485", f"I want to return order {order['order_id']}")
+    get = lambda: shop.p.runs.get("urban-nest", run["id"])            # noqa: E731
+    first, second = worker(shop, point), None
+    try:
+        def yes():
+            if get()["status"] == "waiting_confirmation":
+                shop.p.runs.answer(get(), True)
+            return True
+        wait_for(lambda: yes() and first.poll() is not None)
+        assert first.returncode == 137
+        second = worker(shop)
+        wait_for(lambda: yes() and get()["status"] == "done" and shop.refunds() and shop.refunds()[0]["status"] == "paid")
+    finally:
+        for p in (first, second):
+            if p and p.poll() is None:
+                p.terminate()
+                p.wait(5)
+    assert [r["cents"] for r in shop.refunds()] == [9_900]
+    assert [b["cents"] for b in shop.bank()] == [9_900]
+    calls = shop.table.query("BANK#CALLS")[0]["calls"]
+    assert calls == (2 if point == "after_provider_paid" else 1)      # asked twice, paid once
+    assert get()["reply"].startswith("All done")
+    assert sum("on its way" in m for m in shop.chat(run)) == 1
+    if point == "after_first_tool":
+        assert get()["epoch"] >= 2 and [e for e in shop.events(run) if "left off" in e["text"]]
+
+
 def test_after_a_crash_finished_steps_are_not_repeated(shop, monkeypatch):
     """The order was looked up before the crash, so it is not looked up again."""
     class Died(BaseException):

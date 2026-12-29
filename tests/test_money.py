@@ -1,11 +1,11 @@
-"""Refunds: only what is allowed."""
+"""Refunds and approvals: never lost, never paid twice, never too much."""
 import threading
 
 import pytest
 
 from support_platform.agents.toolgate import LeaseLost
 from support_platform.core import clock
-from support_platform.core.ports import Put
+from support_platform.core.ports import Check, Put
 from support_platform.security.identity import NotAllowed
 from support_platform.shop.shop import NotPossible
 
@@ -16,6 +16,30 @@ def all_items(order):
     return {"order_id": order["order_id"], "payment_method_id": "credit_card_1565124"
             if order["payment_history"][0]["payment_method_id"].startswith("credit") else "gift_card_7250692",
             "item_ids": [i["item_id"] for i in order["items"]]}
+
+
+def test_the_same_refund_five_times_pays_once(shop):
+    token, run = shop.acting()
+    args = all_items(shop.orders()[0])
+    answers = {shop.call(token, RETURN, **args) for _ in range(5)}
+    assert len(answers) == 1 and answers.pop().startswith("DONE")
+    shop.worker.drain()
+    assert len(shop.refunds()) == 1 and shop.refunds()[0]["status"] == "paid"
+
+
+def test_payment_message_delivered_twice_pays_once(shop):
+    r = shop.answer(shop.ask(f"I want to return order {shop.orders()[1]['order_id']}"))
+    a = shop.approvals()[0]                                   # $241 is above the limit
+    shop.p.approvals.decide(shop.staff(), a["id"], True)
+    shop.worker.drain()
+    refund = shop.refunds()[0]
+    before = shop.user()["payment_methods"]
+    for _ in range(3):
+        shop.worker.do_payment({"tenant": "urban-nest", "refund_id": refund["id"]})
+        shop.worker.do_event({"type": "approved", "tenant": "urban-nest", "id": a["id"]})
+    assert len(shop.refunds()) == 1 and len(shop.bank()) <= 1
+    assert shop.user()["payment_methods"] == before
+    assert sum("on its way" in m for m in shop.chat(r)) == 1
 
 
 def test_gift_card_return_credits_the_card_once(shop):
@@ -69,6 +93,23 @@ def test_two_refunds_at_the_same_moment_cannot_pass_the_limit_together(shop, two
     [t.join() for t in ts]
     assert sorted(o.split(":")[0] for o in out) == ["DONE", "NEEDS APPROVAL"]
     assert sum(r["cents"] for r in shop.refunds()) <= 20_000
+
+
+def test_refund_and_event_are_saved_together_or_not_at_all(shop, monkeypatch):
+    """Make the last operation of the transaction fail, after the refund and
+    the order were already written inside it."""
+    token, run = shop.acting()
+    order, real = shop.orders()[0], shop.table.write
+
+    def write(*ops):
+        if any(isinstance(o, Put) and o.item["sk"].startswith("REFUND#") for o in ops):
+            ops = (*ops, Check(run["pk"], "RUN", {"epoch": 999}))
+        real(*ops)
+    monkeypatch.setattr(shop.table, "write", write)
+    assert shop.call(token, RETURN, **all_items(order)).startswith("UNAVAILABLE")
+    monkeypatch.undo()
+    assert shop.refunds() == [] and shop.order(order["order_id"])["status"] == "delivered"
+    assert not [e for e in shop.table.query("OUTBOX") if e["queue"] == "payments"]
 
 
 def test_bank_down_then_up(shop):

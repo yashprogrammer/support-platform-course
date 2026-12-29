@@ -17,8 +17,8 @@ from contextlib import contextmanager, suppress
 
 from ..core import keys
 from ..core.clock import now, stamp
-from ..core.journal import event, message
-from ..core.ports import Conflict, Put, Queue, Table
+from ..core.journal import event, message, outbox
+from ..core.ports import Conflict, Put, Table
 from .toolgate import LeaseLost
 
 OPEN = ("queued", "running", "waiting_confirmation")
@@ -29,8 +29,8 @@ class Busy(Exception):
 
 
 class Runs:
-    def __init__(self, table: Table, queue: Queue, lease_seconds: float = 30, max_attempts: int = 3):
-        self.table, self.queue, self.lease, self.max_attempts = table, queue, lease_seconds, max_attempts
+    def __init__(self, table: Table, lease_seconds: float = 30, max_attempts: int = 3):
+        self.table, self.lease, self.max_attempts = table, lease_seconds, max_attempts
 
     # ------------------------------------------------------------ starting
     def conversation(self, tenant: str, user_id: str, conversation_id: str) -> dict | None:
@@ -58,7 +58,7 @@ class Runs:
                "status": "queued", "epoch": 0, "attempts": 0, "at": now()}
         try:
             self.table.write(
-                Put(conversation), Put(run),
+                Put(conversation), Put(run), self._queue(run),
                 Put({"pk": keys.user(tenant, user_id), "sk": f"CONV#{conversation['id']}",
                      "id": conversation["id"], "title": conversation["title"], "at": now()}, force=True),
                 message(tenant, conversation["id"], "customer", text))
@@ -66,7 +66,6 @@ class Runs:
             if send_id and (same := self.get(tenant, run_id)):
                 return same                               # sent twice at the same moment
             raise Busy("another message arrived first") from e
-        self._queue(run)
         return run
 
     def active(self, conversation: dict) -> dict | None:
@@ -76,8 +75,9 @@ class Runs:
     def get(self, tenant: str, run_id: str) -> dict | None:
         return self.table.get(keys.run(tenant, run_id), "RUN")
 
-    def _queue(self, run: dict) -> None:
-        self.queue.send("runs", {"tenant": run["tenant"], "run_id": run["id"]})
+    @staticmethod
+    def _queue(run: dict) -> Put:
+        return outbox("runs", {"tenant": run["tenant"], "run_id": run["id"]})
 
     def answer(self, run: dict, yes: bool, text: str = "") -> None:
         """The customer replied to "shall I go ahead?". Continue the run."""
@@ -87,11 +87,10 @@ class Runs:
                "answer": {"yes": yes, "text": text, "plan": run["question"]["plan"],
                           "interrupt": run["question"]["interrupt"]}}
         try:
-            self.table.write(Put(run), message(
+            self.table.write(Put(run), self._queue(run), message(
                 run["tenant"], run["conversation_id"], "customer", text or ("Yes" if yes else "No")))
         except Conflict as e:
             raise Busy("Already answered.") from e
-        self._queue(run)
 
     # ------------------------------------------------------------ working
     def claim(self, tenant: str, run_id: str) -> dict | None:
@@ -147,8 +146,7 @@ class Runs:
 
     def retry_later(self, run: dict) -> None:
         """Our own error, not a crash: hand the run back at once."""
-        self.update(run, status="queued")
-        self._queue(run)
+        self.update(run, self._queue(run), status="queued")
 
     # ------------------------------------------------------------ recovering
     def recover(self) -> int:
@@ -158,11 +156,10 @@ class Runs:
             run = {k: v for k, v in run.items() if k not in ("gpk", "gsk")}
             try:
                 self.table.write(
-                    Put({**run, "status": "queued"}),
+                    Put({**run, "status": "queued"}), self._queue(run),
                     event(run["tenant"], run["id"], "step", "Picking up where we left off"))
             except Conflict:
                 continue                                  # it was renewed or finished
-            self._queue(run)
         return len(expired)
 
     def _park(self, run: dict) -> None:

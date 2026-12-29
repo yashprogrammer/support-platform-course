@@ -2,6 +2,8 @@
 
   message()  what the customer sees in the chat
   event()    progress of one run (the page shows these) and its evidence
+  outbox()   "this must happen next": saved together with the change that
+             caused it, then delivered to a queue by the worker
 """
 from __future__ import annotations
 
@@ -25,3 +27,9 @@ def message(tenant: str, conversation_id: str, role: str, text: str, **extra) ->
 def event(tenant: str, run_id: str, kind: str, text: str, **data) -> Put:
     return Put({"pk": keys.run(tenant, run_id), "sk": _sk("EV"), "kind": kind,
                 "text": text, "at": now(), "data": data})
+
+
+def outbox(queue: str, body: dict) -> Put:
+    event_id = keys.new_id("ev")
+    return Put({"pk": "OUTBOX", "sk": event_id, "gpk": "OUTBOX#unsent", "gsk": stamp(),
+                "queue": queue, "body": {**body, "event_id": event_id}})

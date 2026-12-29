@@ -9,6 +9,7 @@ import signal
 import threading
 import time
 
+from ..shop.payments import relay
 from .platform import Platform, build
 
 log = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ class Worker:
     def do_event(self, body: dict) -> None:
         if body["type"] == "approved":
             self.p.approvals.carry_out(self.p.gate, body["tenant"], body["id"])
+        elif body["type"] == "email":
+            self.p.mailer.deliver(body)
 
     def do_document(self, body: dict) -> None:
         self.p.library.work(body)
@@ -55,7 +58,8 @@ class Worker:
     def drain(self, limit: int = 200) -> None:
         """Tests: work until nothing is left to do."""
         for _ in range(limit):
-            if not any([self.step(q) for q in ("runs", "payments", "events", "documents")]):
+            moved = relay(self.p.storage.table, self.p.storage.queue)
+            if not any([self.step(q) for q in ("runs", "payments", "events", "documents")]) and not moved:
                 return
 
     # ------------------------------------------------------------ the process
@@ -70,7 +74,8 @@ class Worker:
                 self.stop.wait(idle)
 
     def start(self, run_threads: int = 4) -> list[threading.Thread]:
-        jobs = [(self.sweep, min(self.p.cfg.lease_seconds / 3, 5)),
+        jobs = [(lambda: relay(self.p.storage.table, self.p.storage.queue), 0.1),
+                (self.sweep, min(self.p.cfg.lease_seconds / 3, 5)),
                 (lambda: self.step("payments"), 0.2), (lambda: self.step("events"), 0.2),
                 (lambda: self.step("documents"), 0.5),
                 *[(lambda: self.step("runs"), 0.1)] * run_threads]
