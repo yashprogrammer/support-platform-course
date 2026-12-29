@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 
+from ..core import keys
 from ..core.journal import outbox
 from ..core.ports import Put
 from ..core.tenants import TENANTS
@@ -54,11 +55,20 @@ def email(tenant: str, conversation_id: str, kind: str, **facts: str) -> Put:
 
 
 class Mailer(Outside):
-    company, tool = "email provider", "send-email"
+    company, tool, pin = "email provider", "send-email", "resend/send-email"
+    inputs = ("from", "to", "subject", "text", "idempotencyKey")
 
     def __init__(self, url: str, key: str, to: str, sender: str, site: str, seconds: float = 15):
         super().__init__(url, key, seconds)
         self.to, self.sender, self.site = to, sender, site
+
+    @classmethod
+    def fingerprint(cls, t) -> str:
+        """Only what we use: the inputs we send and what else they insist on. No AI
+        reads this tool's description, so new wording there cannot change anything."""
+        fields = t.inputSchema.get("properties", {})
+        return keys.digest(t.name, {k: fields.get(k, {}).get("type") for k in cls.inputs},
+                           sorted(t.inputSchema.get("required", [])))
 
     def deliver(self, note: dict) -> None:
         """Runs from the queue. An error brings the note back, and after five

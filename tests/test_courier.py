@@ -1,4 +1,5 @@
 """Parcel tracking over MCP, against the real pretend courier."""
+import json
 import socket
 import subprocess
 import sys
@@ -7,7 +8,8 @@ import time
 import pytest
 
 from support_platform.core.config import ROOT
-from support_platform.integrations.courier import Courier, CourierDown
+from support_platform.integrations import outside
+from support_platform.integrations.courier import Courier, CourierChanged, CourierDown
 
 SERVER = str(ROOT / "servers" / "courier_server.py")
 FATIMA, PLANTED = "fatima_anderson_7445", "258607891607"
@@ -59,6 +61,16 @@ def test_hidden_orders_in_a_drivers_note_never_reach_the_agent(shop):
     token, _ = shop.acting("order_agent", user_id=FATIMA)
     seen = shop.call(token, "track_parcel", order_id=order["order_id"])
     assert seen.startswith("REMOVED") and "gift_card_999" not in seen
+
+
+def test_a_changed_tool_is_refused_and_recorded(shop, monkeypatch, tmp_path):
+    pins = {**json.loads(outside.FILE.read_text()), Courier.pin: "something-else"}
+    (tmp_path / "pins.json").write_text(json.dumps(pins))
+    monkeypatch.setattr(outside, "FILE", tmp_path / "pins.json")
+    with pytest.raises(CourierChanged):
+        Courier().track("896954309954")
+    r = shop.ask(f"Where is the parcel for my order {shop.orders()[0]['order_id']}?")
+    assert "not available right now" in r["reply"] and "delivered" in r["reply"]
 
 
 def test_a_dead_courier_does_not_stop_the_chat(make_shop):

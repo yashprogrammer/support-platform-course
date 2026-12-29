@@ -9,14 +9,14 @@ COURIER_MCP_URL empty: start the pretend courier in servers/ on this computer.
 """
 from __future__ import annotations
 
-from .outside import Outside, OutsideDown
+from .outside import Outside, OutsideChanged, OutsideDown
 
 LONGEST = 2_000                         # characters; a normal answer has about 100
-CourierDown = OutsideDown        # tracking is nice to have, so the chat goes on
+CourierDown, CourierChanged = OutsideDown, OutsideChanged    # tracking is nice to have, so the chat goes on
 
 
 class Courier(Outside):
-    company, tool = "courier", "track_parcel"
+    company, tool, pin = "courier", "track_parcel", "courier/track_parcel"
     pretend = "courier_server.py"
 
     def track(self, tracking_number: str) -> str:

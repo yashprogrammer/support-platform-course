@@ -7,8 +7,9 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.shared.memory import create_client_server_memory_streams
 
+from support_platform.integrations import mail
 from support_platform.integrations.mail import AFTER, TEXTS, Mailer, email
-from support_platform.integrations.outside import OutsideDown
+from support_platform.integrations.outside import OutsideChanged, OutsideDown
 
 TEXT = {"type": "string"}
 SCHEMA = {"type": "object", "required": ["to", "from"], "properties": {
@@ -46,10 +47,23 @@ class PretendResend(Mailer):
 
 
 @pytest.fixture
-def box(shop):
+def box(shop, monkeypatch):
     """The shop with email switched on."""
+    pins = shop.p.mailer.fingerprint(types.Tool(name="send-email", inputSchema=SCHEMA))
+    monkeypatch.setattr(mail.Outside, "ask", _with_pin(mail.Outside.ask, pins))
     shop.p.mailer = PretendResend(shop)
     return shop
+
+
+def _with_pin(ask, pin):
+    import json
+    from unittest.mock import patch
+
+    def asked(self, args):
+        with patch("support_platform.integrations.outside.FILE") as f:
+            f.read_text.return_value = json.dumps({self.pin: pin})
+            return ask(self, args)
+    return asked
 
 
 def subjects(shop):
@@ -78,6 +92,7 @@ def test_the_provider_gets_no_private_data(box):
     user = box.user(user_id=order["user_id"])
     private = [user["email"], user["name"]["first_name"], user["name"]["last_name"], user["address"]["address1"], user["user_id"]]
     for m in box.p.mailer.sent.values():
+        assert set(m) == set(Mailer.inputs)
         assert m["to"] == ["inbox@example.com"]
         assert not [v for v in private if v.lower() in str(m).lower()]
 
@@ -103,6 +118,16 @@ def test_a_broken_provider_does_not_stop_the_change(box):
     assert got.startswith("DONE") and box.order(order["order_id"])["status"] == "cancelled"
     with pytest.raises(OutsideDown):                                        # the queue tries again, then parks it
         box.p.mailer.deliver(email("urban-nest", "c1", "reply").item["body"])
+
+
+def test_a_changed_tool_is_refused_but_new_wording_is_not(box):
+    note = email("urban-nest", "c1", "reply").item["body"]
+    more = {**SCHEMA, "properties": {**SCHEMA["properties"], "context": TEXT}}
+    box.p.mailer.schema = more                                              # one more optional input
+    box.p.mailer.deliver(note)
+    box.p.mailer.schema = {**more, "required": ["to", "from", "customerName"]}   # it wants more data
+    with pytest.raises(OutsideChanged):
+        box.p.mailer.deliver(note)
 
 
 def test_one_email_when_staff_answer_not_one_per_line(box):

@@ -6,6 +6,7 @@
 | `metrics.py`, `score.py` | **C. The rubric:** marks for a whole saved conversation. `test_rubric.py` checks that it notices mistakes |
 | `test_own_questions.py` | Our own 20 situations: approvals (8), isolation (6), return window (6) |
 | `test_parts.py` | **B. Part scores:** search with 60 questions, and three decision checks |
+| `../tests/test_owasp.py` | The ten OWASP agent risks |
 
 ```bash
 uv sync --group evals

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..adapters import Storage, open_storage
-from ..agents.agents import Team
+from ..agents.agents import Team, shop_tools
 from ..agents.engine import Engine
 from ..agents.runs import Runs
 from ..agents.toolgate import ToolGate
@@ -15,6 +15,7 @@ from ..core.config import Settings
 from ..core.faults import Faults
 from ..integrations.courier import Courier
 from ..integrations.mail import Mailer
+from ..integrations.pins import approved
 from ..knowledge.documents import Library
 from ..knowledge.reader import LlamaParse
 from ..knowledge.search import Search, build_search
@@ -63,7 +64,7 @@ def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | N
     faults = Faults(cfg.crash_at, f"{cfg.sqlite_path}.crashed-{cfg.crash_at}" if cfg.crash_at else "")
     gate = ToolGate(table, identity, policy, checks, search, courier, faults)
     runs = Runs(table, cfg.lease_seconds, cfg.max_attempts)
-    team = Team(gate, models, identity, table, storage.checkpointer)
+    team = Team(gate, models, identity, table, storage.checkpointer, approved(shop_tools(gate)))
     return Platform(
         cfg, storage, identity, policy, checks, search, models, gate, runs,
         Approvals(table),

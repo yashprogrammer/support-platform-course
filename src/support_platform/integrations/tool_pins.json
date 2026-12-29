@@ -1,0 +1,21 @@
+{
+ "calculate": "acf283e55f71f85bfcd6",
+ "cancel_pending_order": "1662d4d93bcab0378999",
+ "exchange_delivered_order_items": "2d9d52f21056a5735adb",
+ "find_products": "ba4954960a04fe27c818",
+ "get_my_profile": "547659ebc2725f37afa9",
+ "get_order_details": "bf3d0c98b6392b55665c",
+ "get_product_details": "53d1d73064fbdc34097f",
+ "modify_pending_order_address": "b924169fdf36cb794999",
+ "modify_pending_order_items": "8103bf36103c0125181f",
+ "modify_pending_order_payment": "686c5b7ced3ebfbbf6ab",
+ "modify_user_address": "b2ddea77080f50381468",
+ "remember_preference": "cf4d177827f1dc10fed3",
+ "request_refund_approval": "366147b7bd27d1d8b952",
+ "return_delivered_order_items": "b9503a3e644dac8f4020",
+ "search_help": "ca6fa21af3d5069c6e7e",
+ "track_parcel": "3b5536094431358e8528",
+ "transfer_to_human": "cd52e97d708665ed2587",
+ "courier/track_parcel": "8934aafb6a9c1d12f790",
+ "resend/send-email": "57800f899a26afe801ce"
+}
