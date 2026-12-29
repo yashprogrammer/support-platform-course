@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `17-aws-data`.** Its guide is [docs/steps/17-aws-data.md](docs/steps/17-aws-data.md).
+> **You are looking at branch `18-aws-login-and-api`.** Its guide is [docs/steps/18-aws-login-and-api.md](docs/steps/18-aws-login-and-api.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -91,7 +91,7 @@ The app is in `src/support_platform/`. Each folder has one job:
 
 | Folder | What is in it |
 |---|---|
-| `app/` | Starts everything: the API with its pages, the worker |
+| `app/` | Starts everything: the API with its pages, the worker, the AWS Lambda functions |
 | `agents/` | The agents, their tools, and the engine that runs them |
 | `ai/` | The AI models, and the small yes/no checks |
 | `shop/` | Orders and refunds, approvals, payments, support tickets |

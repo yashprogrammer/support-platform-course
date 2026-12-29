@@ -76,6 +76,21 @@ const GUIDES = [
    see: "One message is waiting. Start the worker in a second terminal, and it is gone a moment later."},
   {t: "Let the check look behind the curtain", c: ["uv run --env-file .env.aws python scripts/aws_check.py"], see: "Six lines that start with “ok”."},
   COST, DOWN]},
+{n: "18", name: "Login and API", goal: "The page opens on your phone. The agents still run on your laptop.", steps: [
+  {t: "Before you start", why: "Docker has to run now, because our code goes to AWS in a container.", c: ["docker info --format '{{.ServerVersion}}'"], see: "A version number.",
+   help: [["Cannot connect to the Docker daemon", "Start Docker Desktop and wait until it says that it runs."]]},
+  SIGN_IN, ACCOUNT, INSTALL,
+  {t: "Deploy", why: "Your keys from .env go to AWS Parameter Store, encrypted. Then the container is built and the login and the API are created.",
+   c: ["uv run python scripts/aws.py deploy"], see: "The address of your platform, about 5 to 10 minutes later. User names and the password are in .aws-login.json."},
+  {t: "Start the agents on your laptop", c: ["uv run --env-file .env.aws python -m support_platform.app.worker"], see: "“worker ready”"},
+  {t: "Open the address on your phone", why: "Sign in as chen.urban-nest.", see: "The Cognito login page, then your orders. Ask something: your laptop answers."},
+  {t: "Pull the plug", why: "Stop the worker with Ctrl+C. Send a message on the phone, wait, then start the worker again.",
+   see: "The page keeps waiting and loses nothing. After the start, the answer comes."},
+  {t: "Try to get in without a login", c: ["curl -i $(uv run python -c \"import json;print(json.load(open('infra/outputs.json'))['support-platform-app']['Site'])\")/v1/orders"],
+   see: "401 Unauthorized. API Gateway refused it, and our code never ran."},
+  {t: "Run the checks", why: "reset loads fresh demo data, because the check needs an order that nobody returned yet. Start the worker again in another terminal before the second line.",
+   c: ["uv run python scripts/aws.py reset", "uv run python scripts/aws_check.py"], see: "Eight lines that start with “ok”."},
+  COST, DOWN]},
 ];
 const $ = id => document.getElementById(id), el = (tag, cls, text) => Object.assign(document.createElement(tag), {className: cls || "", textContent: text ?? ""});
 const store = {get: (k, d) => { try { return JSON.parse(localStorage.getItem("kna-" + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("kna-" + k, JSON.stringify(v)); } catch { /* private window */ } }};

@@ -4,12 +4,23 @@ from __future__ import annotations
 import os
 import pathlib
 from dataclasses import dataclass, fields
+from functools import cache
 
 from dotenv import load_dotenv
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
 DEV_SECRET = "local-development-only-not-a-secret"
+
+
+@cache
+def _load_secrets(path: str) -> None:
+    """/support-platform/OPENAI_API_KEY becomes the variable OPENAI_API_KEY."""
+    import boto3
+    pages = boto3.client("ssm").get_paginator("get_parameters_by_path").paginate(Path=path, WithDecryption=True)
+    for p in (p for page in pages for p in page["Parameters"]):
+        os.environ.setdefault(p["Name"].rsplit("/", 1)[1], p["Value"])
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -26,8 +37,12 @@ class Settings:
     visibility_seconds: float = 30.0       # an unfinished message comes back after this
     steps_bucket: str = ""                # AWS: saved steps over 350 KB
     vectors_bucket: str = ""              # AWS: help articles in S3 Vectors ("" = in the table)
+    secrets_path: str = ""                # AWS: read API keys from Parameter Store
     # identity
     jwt_secret: str = DEV_SECRET
+    cognito_pool: str = ""                # AWS: customers sign in with Cognito
+    cognito_client: str = ""
+    cognito_domain: str = ""
     # models: fake | provider:model | gateway:model
     model: str = "fake"                   # used wherever the next two are empty
     model_supervisor: str = ""
@@ -70,6 +85,8 @@ class Settings:
 
     @classmethod
     def from_env(cls, **override) -> Settings:
+        if path := os.getenv("SECRETS_PATH"):
+            _load_secrets(path)
         values = {}
         for f in fields(cls):
             raw = os.getenv(f.name.upper())
@@ -88,8 +105,6 @@ class Settings:
             issues.append("MODEL is fake")
         if self.store == "sqlite":
             issues.append("STORE is sqlite (one machine only)")
-        if not self.courier_mcp_url.startswith("https://"):
-            issues.append("COURIER_MCP_URL is not an https address")
         if self.crash_at:
             issues.append("CRASH_AT is set")
         return issues

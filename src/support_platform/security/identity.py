@@ -1,7 +1,7 @@
 """Who is asking, and which agent is acting for them.
 
 Two signed tokens (JWT):
-  * a login token: tenant, user, role. Later, on AWS, Cognito signs it.
+  * a login token: tenant, user, role. Locally we sign it; on AWS, Cognito does.
   * a handoff: the same facts plus the agent and the run. Every tool call must
     carry one, so an agent cannot claim another tenant, user or agent name.
 
@@ -74,5 +74,28 @@ class Identity:
         return Handoff(**self._open("handoff", token))
 
 
+class CognitoIdentity(Identity):
+    """On AWS, Cognito signs the login token. API Gateway checks it first and
+    we check it again here. Shop and role are set by the shop's admin in
+    Cognito; the customer cannot change them. Handoffs stay ours."""
+
+    def __init__(self, secret: str, region: str, pool: str, client: str):
+        super().__init__(secret)
+        self.issuer, self.client = f"https://cognito-idp.{region}.amazonaws.com/{pool}", client
+        self.keys = jwt.PyJWKClient(f"{self.issuer}/.well-known/jwks.json")
+
+    def login(self, token: str) -> Principal:
+        try:
+            c = jwt.decode(token, self.keys.get_signing_key_from_jwt(token).key, algorithms=["RS256"],
+                           audience=self.client, issuer=self.issuer, options={"require": ["exp", "aud", "iss"]})
+            if c.get("token_use") != "id":
+                raise NotAllowed("not a login token")
+            return self._known(Principal(c["custom:tenant"], c["custom:user_id"], c["custom:role"]))
+        except (jwt.PyJWTError, KeyError) as e:
+            raise NotAllowed(str(e)) from e
+
+
 def build_identity(cfg) -> Identity:
+    if cfg.cognito_pool:
+        return CognitoIdentity(cfg.jwt_secret, cfg.aws_region, cfg.cognito_pool, cfg.cognito_client)
     return Identity(cfg.jwt_secret)

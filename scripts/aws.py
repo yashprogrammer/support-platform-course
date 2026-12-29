@@ -1,4 +1,4 @@
-"""Create the data stores and queues on AWS, and remove them again.
+"""Put the platform on AWS, and take it off again.
 
     export AWS_PROFILE=support-platform
     uv run python scripts/aws.py deploy     # build and deploy everything, then load both shops
@@ -6,15 +6,17 @@
     uv run python scripts/aws.py cost       # what this month has cost so far
     uv run python scripts/aws.py down       # remove everything
 
-Needs Node.js and the AWS CLI. The app itself still runs on your laptop. Its
-settings for AWS are written to `.env.aws`.
+Needs Docker (running), Node.js and the AWS CLI. API keys come from `.env`. The
+demo password is made up here and saved in `.aws-login.json`, never in git.
 """
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import pathlib
+import secrets
 import subprocess
 import sys
 
@@ -23,7 +25,12 @@ from dotenv import dotenv_values
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NAME, OUT = os.getenv("PLATFORM_NAME", "support-platform"), ROOT / "infra" / "outputs.json"
+LOGIN = ROOT / ".aws-login.json"
 LAPTOP = ROOT / ".env.aws"
+PEOPLE = {"chen": ("chen_silva_7485", "customer"), "fatima": ("fatima_anderson_7445", "customer"),
+          "isabella": ("isabella_brown_3584", "customer"), "amy": ("amy", "approver"),
+          "sam": ("sam", "senior_approver"), "ada": ("ada", "admin")}
+MODEL, DECISIONS = "openai:gpt-6.2-sol", "openai-decisions:gpt-6-luna"        # the backup is in infra/app.py
 
 
 def sh(*cmd: str, **env) -> None:
@@ -49,32 +56,50 @@ def outputs() -> dict:
 
 
 # ---------------------------------------------------------------- deploy
+def save_secrets() -> None:
+    """API keys and our own random secrets, encrypted in Parameter Store."""
+    ssm, env = boto3.client("ssm"), dotenv_values(ROOT / ".env")
+    have = {p["Name"].rsplit("/", 1)[1] for page in ssm.get_paginator("get_parameters_by_path").paginate(Path=f"/{NAME}/")
+            for p in page["Parameters"]}
+    for key in ("GROQ_API_KEY", "OPENAI_API_KEY", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL",
+                "RESEND_API_KEY", "EMAIL_TO", "LLAMA_CLOUD_API_KEY"):
+        if env.get(key):
+            ssm.put_parameter(Name=f"/{NAME}/{key}", Value=env[key], Type="SecureString", Overwrite=True)
+    for key in {"JWT_SECRET", "COURIER_MCP_KEY"} - have:
+        ssm.put_parameter(Name=f"/{NAME}/{key}", Value=secrets.token_urlsafe(48), Type="SecureString")
 
 
 def cdk(command: str, *more: str) -> None:
     who, region = account()
     sh("npx", "--yes", "aws-cdk@2", command, *more, "--app", "uv run --group infra python infra/app.py",
        "--output", "infra/cdk.out", CDK_DEFAULT_ACCOUNT=who, CDK_DEFAULT_REGION=region,
+       PLATFORM_MODEL=MODEL, PLATFORM_DECISION_MODEL=DECISIONS,
+       PLATFORM_LOGIN_NAME="shop-support-" + hashlib.sha256((who + NAME.removeprefix("support-platform")).encode()).hexdigest()[:8],
+       BUILDX_NO_DEFAULT_ATTESTATIONS="1",
        PLATFORM_ALARM_EMAIL=setting("EMAIL_TO"), JSII_SILENCE_WARNING_END_OF_LIFE_NODE_VERSION="1")
 
 
 def deploy() -> None:
     who, region = account()
+    save_secrets()
     sh("npx", "--yes", "aws-cdk@2", "bootstrap", f"aws://{who}/{region}", "--app", "")
     cdk("deploy", "--require-approval", "never", "--outputs-file", str(OUT))
     finish()
 
 
 def finish() -> None:
-    """The parts that need the finished stack: both shops and the laptop's settings."""
+    """The parts that need the finished stack: both shops and the demo logins."""
     o = outputs()
     if not boto3.resource("dynamodb").Table(NAME).get_item(Key={"pk": "T#urban-nest", "sk": "DOCS"}).get("Item"):
         load_shops()
     LAPTOP.write_text("".join(f"{k}={v}\n" for k, v in {
         "STORE": "aws", "TABLE_NAME": NAME, "STEPS_TABLE_NAME": f"{NAME}-steps", "AWS_REGION": boto3.Session().region_name,
         "STEPS_BUCKET": o["StepsBucket"], "VECTORS_BUCKET": o["VectorsBucket"], "FILES_BUCKET": o["FilesBucket"],
+        "SITE_URL": o["Site"],
         "SEARCH_MODELS": "fastembed"}.items()))
-    print(f"\nReady. Start the app with: uv run --env-file {LAPTOP.name} python -m support_platform.app.api")
+    people(o["Pool"])
+    print(f"\nReady: {o['Site']}\nDemo logins: {LOGIN.name}")
+    print(f"Start the worker with: uv run --env-file {LAPTOP.name} python -m support_platform.app.worker")
 
 
 def help_centre() -> tuple:
@@ -90,6 +115,27 @@ def help_centre() -> tuple:
 def load_shops() -> None:
     from support_platform.shop.seed import load
     print("loaded:", load(*help_centre()))
+
+
+def people(pool: str) -> None:
+    """The same six people in each shop, and one platform admin. A real shop would connect its own list."""
+    idp = boto3.client("cognito-idp")
+    known = LOGIN.exists()
+    password = json.loads(LOGIN.read_text())["password"] if known else secrets.token_urlsafe(12) + "-Aa1!"
+    names = []
+    for tenant, team in (("urban-nest", PEOPLE), ("everyday-store", PEOPLE), ("platform", {"pia": ("pia", "platform_admin")})):
+        for first, (user, role) in team.items():
+            name = f"{first}.{tenant}"
+            names.append(name)
+            facts = [{"Name": f"custom:{k}", "Value": v} for k, v in (("tenant", tenant), ("user_id", user), ("role", role))]
+            try:
+                idp.admin_create_user(UserPoolId=pool, Username=name, MessageAction="SUPPRESS", UserAttributes=facts)
+            except idp.exceptions.UsernameExistsException:
+                if known:
+                    continue                              # leave it alone: the shop's admin may have changed it
+            idp.admin_set_user_password(UserPoolId=pool, Username=name, Password=password, Permanent=True)
+    LOGIN.write_text(json.dumps({"site": outputs()["Site"], "password": password, "names": names}, indent=2))
+    LOGIN.chmod(0o600)
 
 
 def reset() -> None:
@@ -127,6 +173,10 @@ def down() -> None:
     s3v = boto3.client("s3vectors")
     s3v.delete_index(vectorBucketName=o["VectorsBucket"], indexName="help")
     cdk("destroy", "--force")
+    ssm = boto3.client("ssm")
+    for page in ssm.get_paginator("get_parameters_by_path").paginate(Path=f"/{NAME}/"):
+        for p in page["Parameters"]:
+            ssm.delete_parameter(Name=p["Name"])
     print("Gone.")
 
 

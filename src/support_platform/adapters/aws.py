@@ -277,3 +277,35 @@ def open_aws(cfg: Settings):
                    SqsQueue(cfg.table_name, cfg.aws_region), saver, open_files(cfg))
 
 
+class CognitoDirectory:
+    """The logins of all shops are in one Cognito pool, each stamped with its shop."""
+
+    def __init__(self, pool: str, region: str):
+        self.pool, self.idp = pool, boto3.client("cognito-idp", region_name=region)
+
+    def list(self, tenant):
+        out = []
+        for page in self.idp.get_paginator("list_users").paginate(UserPoolId=self.pool):
+            for u in page["Users"]:
+                facts = {a["Name"]: a["Value"] for a in u["Attributes"]}
+                if facts.get("custom:tenant") == tenant:
+                    out.append({"login": u["Username"], "user_id": facts["custom:user_id"],
+                                "role": facts["custom:role"], "active": u["Enabled"]})
+        return out
+
+    def add(self, tenant, login, user_id, role, password):
+        self.idp.admin_create_user(
+            UserPoolId=self.pool, Username=login, MessageAction="SUPPRESS", TemporaryPassword=password,
+            UserAttributes=[{"Name": f"custom:{k}", "Value": v}
+                            for k, v in (("tenant", tenant), ("user_id", user_id), ("role", role))])
+        return True
+
+    def set_role(self, login, role):
+        self.idp.admin_update_user_attributes(UserPoolId=self.pool, Username=login,
+                                              UserAttributes=[{"Name": "custom:role", "Value": role}])
+
+    def set_active(self, login, active):
+        change = self.idp.admin_enable_user if active else self.idp.admin_disable_user
+        change(UserPoolId=self.pool, Username=login)
+        if not active:
+            self.idp.admin_user_global_sign_out(UserPoolId=self.pool, Username=login)

@@ -23,12 +23,17 @@ function when(seconds) {
 let toastEnd;
 function say(text) { $("toast").textContent = text; clearTimeout(toastEnd); toastEnd = setTimeout(() => $("toast").textContent = "", 6000); }
 
-// Every message has its own number (send_id): sending it twice still gives one answer.
+// A new AWS account runs only 10 functions at once. When all are taken the answer is
+// 503, so wait a moment and ask again. A message has its own number (send_id): sending
+// it twice still gives one answer.
 async function api(path, body) {
-  const r = await fetch(path, {method: body ? "POST" : "GET", headers: {authorization: "Bearer " + token, "content-type": "application/json"}, body: body && JSON.stringify(body)});
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again.");
-  return data;
+  for (let tries = 1; ; tries++) {
+    const r = await fetch(path, {method: body ? "POST" : "GET", headers: {authorization: "Bearer " + token, "content-type": "application/json"}, body: body && JSON.stringify(body)});
+    if (r.status === 503 && tries < 8) { await new Promise(done => setTimeout(done, tries * 400 + Math.random() * 600)); continue; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong. Please try again.");
+    return data;
+  }
 }
 
 // One card instead of the page: "please sign in", or "this page is not for you".
@@ -69,6 +74,8 @@ async function welcome() {
 }
 
 // Sign-in for all pages. On a laptop: pick anyone from a list, no password.
+// On AWS: Cognito's own page asks for the password, we never see it. It sends
+// back a one-time code, which only this browser can exchange for a token (PKCE).
 async function signIn() {
   const cfg = await (await fetch("/config.json")).json();
   if (cfg.login === "dev") {
@@ -76,4 +83,29 @@ async function signIn() {
     const r = await fetch(`/dev/login?tenant=${$("tenant").value}&user=${$("user").value}`);
     return r.ok ? (await r.json()).token : "";
   }
+  const here = location.origin + location.pathname, asked = new URLSearchParams(location.search), kept = sessionStorage;
+  if (asked.get("code") && asked.get("state") === kept.getItem("state")) {
+    const r = await fetch(`https://${cfg.domain}/oauth2/token`, {method: "POST", body: new URLSearchParams({
+      grant_type: "authorization_code", client_id: cfg.client, code: asked.get("code"), redirect_uri: here, code_verifier: kept.getItem("verifier")})});
+    if (r.ok) kept.setItem("token", (await r.json()).id_token);
+    kept.removeItem("verifier"); kept.removeItem("state"); history.replaceState({}, "", location.pathname);
+  }
+  const token = kept.getItem("token"), claims = token && JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+  const who = document.querySelector(".who"); who.replaceChildren();
+  if (claims && claims.exp * 1000 > Date.now()) {
+    const user = claims["custom:user_id"];
+    who.append(face("", user), button("tiny", "Sign out", () => { kept.clear(); location.href = `https://${cfg.domain}/logout?client_id=${cfg.client}&logout_uri=${encodeURIComponent(here)}`; }));
+    who.firstChild.title = user; who.firstChild.removeAttribute("aria-hidden"); who.firstChild.setAttribute("aria-label", "Signed in as " + user); who.firstChild.setAttribute("role", "img");
+    setTimeout(() => location.reload(), claims.exp * 1000 - Date.now());
+    return token;
+  }
+  gate($("app").dataset.title, $("app").dataset.text, button("go", "Sign in", async () => {
+    const text = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const verifier = text(crypto.getRandomValues(new Uint8Array(32))), state = text(crypto.getRandomValues(new Uint8Array(16)));
+    kept.setItem("verifier", verifier); kept.setItem("state", state);
+    const challenge = text(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    location.href = `https://${cfg.domain}/oauth2/authorize?` + new URLSearchParams({response_type: "code", client_id: cfg.client,
+      redirect_uri: here, scope: "openid", state, code_challenge: challenge, code_challenge_method: "S256"});
+  }));
+  return "";
 }

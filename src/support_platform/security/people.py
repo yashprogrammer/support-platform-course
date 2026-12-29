@@ -1,8 +1,8 @@
 """Who may sign in to a shop, managed by the shop's own admin.
 
-Our table keeps role and block for each person the admin changed, and every
-request looks there. A login token lives for hours, so without that look a
-blocked person could carry on until it ends.
+Cognito keeps the logins and passwords. Our table keeps role and block for each
+person the admin changed, and every request looks there. A login token lives for
+an hour, so without that look a blocked person could carry on until it ends.
 
 An admin sees and changes only their own shop, and never their own login, so
 nobody locks the last admin out by accident.
@@ -68,7 +68,7 @@ class People:
         return sorted(found.values(), key=lambda p: (p["role"] == "customer", p["login"]))
 
     def add(self, who: Principal, name: str, role: str) -> dict:
-        """A new staff login. On a laptop there is no password."""
+        """A new staff login. The password works once: Cognito asks for a new one."""
         name = name.strip().lower()
         if not re.fullmatch(r"[a-z][a-z0-9]{1,19}", name):
             raise NotPossible("Use 2 to 20 letters or digits for the name, starting with a letter.")
@@ -119,4 +119,7 @@ class People:
 
 
 def build_people(cfg, table: Table, audit: Audit) -> People:
+    if cfg.cognito_pool:
+        from ..adapters.aws import CognitoDirectory
+        return People(table, audit, CognitoDirectory(cfg.cognito_pool, cfg.aws_region))
     return People(table, audit)

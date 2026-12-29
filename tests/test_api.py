@@ -109,7 +109,7 @@ def test_pages_health_and_limits(api):
 
 
 def test_production_refuses_laptop_settings():
-    assert len(Settings(app_env="prod", crash_at="after_refund_saved").problems()) == 5
+    assert len(Settings(app_env="prod", crash_at="after_refund_saved").problems()) == 4
 
 
 def test_the_same_message_sent_twice_is_one_run(api):

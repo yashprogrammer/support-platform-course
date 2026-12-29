@@ -442,7 +442,9 @@ def routes(app: FastAPI) -> None:
     @app.get("/config.json")
     def page_settings(p: P):
         """How the page signs people in."""
-        return {"login": "dev"}
+        if p.cfg.app_env == "dev":
+            return {"login": "dev"}
+        return {"login": "cognito", "domain": p.cfg.cognito_domain, "client": p.cfg.cognito_client}
 
     def page(name: str) -> str:
         """The theme and the icons are put into the page itself: fewer requests at

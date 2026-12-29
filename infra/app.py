@@ -2,7 +2,7 @@
 
     uv run python scripts/aws.py deploy        # do not call CDK by hand
 
-Read it from top to bottom: data → queues → budget. The app itself still runs on your laptop.
+Read it from top to bottom: data → queues → sign-in → functions → front door → alarms.
 Nothing here costs money while nobody uses it, except a few cents for storage.
 """
 import os
@@ -10,9 +10,16 @@ import pathlib
 
 import aws_cdk as cdk
 from aws_cdk import Duration, RemovalPolicy
+from aws_cdk import aws_apigatewayv2 as apigw
+from aws_cdk import aws_apigatewayv2_authorizers as authorizers
+from aws_cdk import aws_apigatewayv2_integrations as integrations
 from aws_cdk import aws_budgets as budgets
+from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_dynamodb as ddb
+from aws_cdk import aws_ecr_assets as ecr_assets
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_lambda as lam
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3vectors as s3v
 from aws_cdk import aws_sns as sns
@@ -22,10 +29,13 @@ from constructs import Construct
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NAME = os.getenv("PLATFORM_NAME", "support-platform")
+BACKUP = "groq:openai/gpt-oss-120b"        # another company, for the day the first one is down
+SECRETS = f"/{NAME}/"
 
 
 class SupportPlatform(cdk.Stack):
     def __init__(self, scope: Construct, name: str, *,
+                 model: str, decision_model: str, login_name: str,
                  budget_usd: int, alarm_email: str, **kw):
         super().__init__(scope, name, **kw)
         gone = {"removal_policy": RemovalPolicy.DESTROY}
@@ -38,8 +48,8 @@ class SupportPlatform(cdk.Stack):
                           point_in_time_recovery_specification=ddb.PointInTimeRecoverySpecification(
                               point_in_time_recovery_enabled=True), **gone)
         table.add_global_secondary_index(index_name="due", partition_key=text("gpk"), sort_key=text("gsk"))
-        ddb.Table(self, "Steps", table_name=f"{NAME}-steps", partition_key=text("PK"), sort_key=text("SK"),
-                  billing_mode=ddb.BillingMode.PAY_PER_REQUEST, **gone)
+        steps = ddb.Table(self, "Steps", table_name=f"{NAME}-steps", partition_key=text("PK"), sort_key=text("SK"),
+                          billing_mode=ddb.BillingMode.PAY_PER_REQUEST, **gone)
         big_steps = s3.Bucket(self, "BigSteps", auto_delete_objects=True, **private)
         vector_bucket = f"{NAME}-{self.account}"
         vectors = s3v.CfnVectorBucket(self, "Vectors", vector_bucket_name=vector_bucket)
@@ -52,8 +62,6 @@ class SupportPlatform(cdk.Stack):
         # an address that our API signs for one file and a few minutes.
         files = s3.Bucket(self, "Documents", auto_delete_objects=True, **private, lifecycle_rules=[
             s3.LifecycleRule(abort_incomplete_multipart_upload_after=Duration.days(1))])
-        files.add_cors_rule(allowed_origins=["http://localhost:8100", "http://127.0.0.1:8100"], max_age=3000,
-                            allowed_methods=[s3.HttpMethods.POST, s3.HttpMethods.GET])
 
         # ------------------------------------------------------------ queues
         queues, dead = {}, {}
@@ -67,6 +75,83 @@ class SupportPlatform(cdk.Stack):
                                   dead_letter_queue=sqs.DeadLetterQueue(queue=dead[q], max_receive_count=5),
                                   enforce_ssl=True, **gone)
 
+        # ------------------------------------------------------------ sign-in
+        pool = cognito.UserPool(self, "Users", user_pool_name=NAME, self_sign_up_enabled=False,
+                                sign_in_case_sensitive=False, feature_plan=cognito.FeaturePlan.ESSENTIALS,
+                                password_policy=cognito.PasswordPolicy(min_length=12), custom_attributes={
+                                    k: cognito.StringAttribute(mutable=True) for k in ("tenant", "user_id", "role")}, **gone)
+        pool.add_domain("Login", cognito_domain=cognito.CognitoDomainOptions(domain_prefix=login_name),
+                        managed_login_version=cognito.ManagedLoginVersion.NEWER_MANAGED_LOGIN)
+        login_host = f"{login_name}.auth.{self.region}.amazoncognito.com"
+
+        # ------------------------------------------------------------ functions
+        image = dict(directory=str(ROOT), file="infra/Dockerfile", platform=ecr_assets.Platform.LINUX_ARM64)
+        shared = {"APP_ENV": "prod", "STORE": "aws", "TABLE_NAME": NAME, "STEPS_TABLE_NAME": f"{NAME}-steps",
+                  "STEPS_BUCKET": big_steps.bucket_name, "VECTORS_BUCKET": vector_bucket, "SECRETS_PATH": SECRETS,
+                  "MODEL": model, "MODEL_EFFORT": "low", "MODEL_FALLBACK": BACKUP, "BACKUP_EFFORT": "medium",
+                  "DECISION_MODEL": decision_model, "DECISION_SECOND": model, "DECISION_BACKUP": BACKUP,
+                  "LEASE_SECONDS": "45", "TRACE": "langfuse", "FILES_BUCKET": files.bucket_name}
+
+        def function(job: str, memory: int, seconds: int, env: dict | None = None) -> lam.DockerImageFunction:
+            return lam.DockerImageFunction(
+                self, f"fn-{job}", function_name=f"{NAME}-{job}", memory_size=memory, timeout=Duration.seconds(seconds),
+                architecture=lam.Architecture.ARM_64, environment=env or {},
+                code=lam.DockerImageCode.from_image_asset(**image, cmd=[f"support_platform.app.lambdas.{job}"]),
+                log_group=logs.LogGroup(self, f"log-{job}", log_group_name=f"/aws/lambda/{NAME}-{job}",
+                                        retention=logs.RetentionDays.ONE_WEEK, **gone))
+
+
+        api = function("api", 1024, 29, shared)
+
+        # ------------------------------------------------------------ who may do what
+        for fn in (api,):
+            table.grant_read_write_data(fn)
+        for fn in (api,):
+            steps.grant_read_write_data(fn)
+            big_steps.grant_read_write(fn)
+            fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["s3vectors:QueryVectors", "s3vectors:GetVectors"],
+                resources=[vectors.attr_vector_bucket_arn, f"{vectors.attr_vector_bucket_arn}/index/*"]))
+        for fn in (api,):
+            files.grant_read_write(fn)
+            fn.add_to_role_policy(iam.PolicyStatement(
+                actions=[f"s3vectors:{a}" for a in ("PutVectors", "GetVectors", "DeleteVectors")],
+                resources=[vectors.attr_vector_bucket_arn, f"{vectors.attr_vector_bucket_arn}/index/*"]))
+        secret = lambda k: self.format_arn(service="ssm", resource="parameter", resource_name=f"{NAME}{k}")   # noqa: E731
+        for fn in (api,):
+            fn.add_to_role_policy(iam.PolicyStatement(actions=["ssm:GetParametersByPath"], resources=[secret(""), secret("/*")]))
+
+        # ------------------------------------------------------------ front door
+        # One https address for the pages and the API. No CloudFront: AWS refuses it on a new
+        # account until support has verified the account.
+        web = apigw.HttpApi(self, "Web", api_name=NAME, create_default_stage=False)
+        web.add_stage("Stage", stage_name="$default", auto_deploy=True,
+                      throttle=apigw.ThrottleSettings(rate_limit=20, burst_limit=40))
+        pages = [f"{web.api_endpoint}{path}" for path in ("/", "/approvals", "/admin", "/documents")]
+        files.add_cors_rule(allowed_origins=[web.api_endpoint], allowed_methods=[s3.HttpMethods.POST, s3.HttpMethods.GET], max_age=3000)
+        client = pool.add_client(
+            "Page", user_pool_client_name="web-page", generate_secret=False, prevent_user_existence_errors=True,
+            auth_flows=cognito.AuthFlow(admin_user_password=True),       # only with AWS keys: for the test script
+            read_attributes=cognito.ClientAttributes().with_custom_attributes("tenant", "user_id", "role"),
+            write_attributes=cognito.ClientAttributes().with_standard_attributes(nickname=True),
+            id_token_validity=Duration.hours(1), o_auth=cognito.OAuthSettings(
+                flows=cognito.OAuthFlows(authorization_code_grant=True), scopes=[cognito.OAuthScope.OPENID],
+                callback_urls=pages, logout_urls=pages))
+        cognito.CfnManagedLoginBranding(self, "LoginStyle", user_pool_id=pool.user_pool_id,
+                                        client_id=client.user_pool_client_id, use_cognito_provided_values=True)
+        for key, value in {"COGNITO_POOL": pool.user_pool_id, "COGNITO_CLIENT": client.user_pool_client_id,
+                           "COGNITO_DOMAIN": login_host}.items():
+            api.add_environment(key, value)
+        # The admin page manages logins. Our code keeps each admin inside their own shop.
+        pool.grant(api, *(f"cognito-idp:{a}" for a in ("ListUsers", "AdminCreateUser", "AdminUpdateUserAttributes",
+                                                       "AdminEnableUser", "AdminDisableUser", "AdminUserGlobalSignOut")))
+
+        to_api = integrations.HttpLambdaIntegration("ToApi", api)
+        signed_in = authorizers.HttpUserPoolAuthorizer("SignedIn", pool, user_pool_clients=[client])
+        web.add_routes(path="/v1/{proxy+}", integration=to_api, authorizer=signed_in)       # any method
+        for path in ("/", "/approvals", "/admin", "/documents", "/signin.js", "/reply.js", "/logo.svg", "/font.woff2",
+                     "/config.json"):                                                       # the pages themselves
+            web.add_routes(path=path, integration=to_api, methods=[apigw.HttpMethod.GET])
 
         # ------------------------------------------------------------ budget
         topic = sns.Topic(self, "Alarms", topic_name=f"{NAME}-alarms", enforce_ssl=True)
@@ -89,12 +174,16 @@ class SupportPlatform(cdk.Stack):
 
         for key, value in {"VectorsBucket": vector_bucket, "FilesBucket": files.bucket_name,
                            "StepsBucket": big_steps.bucket_name,
+                           "Site": web.api_endpoint, "Pool": pool.user_pool_id, "Client": client.user_pool_client_id,
+                           "LoginHost": login_host,
                            "AlarmTopic": topic.topic_arn}.items():
             cdk.CfnOutput(self, key, value=value)
 
 
 app = cdk.App()
 SupportPlatform(app, f"{NAME}-app", budget_usd=20, alarm_email=os.getenv("PLATFORM_ALARM_EMAIL", ""),
+                model=os.environ["PLATFORM_MODEL"], decision_model=os.environ["PLATFORM_DECISION_MODEL"],
+                login_name=os.environ["PLATFORM_LOGIN_NAME"],
                 env=cdk.Environment(account=os.environ["CDK_DEFAULT_ACCOUNT"], region=os.environ["CDK_DEFAULT_REGION"]))
 cdk.Tags.of(app).add("project", NAME)
 app.synth()
