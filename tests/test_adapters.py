@@ -11,7 +11,7 @@ from support_platform.core.ports import Conflict, Put
 
 @pytest.fixture
 def storage(tmp_path):
-    yield open_storage(Settings(sqlite_path=str(tmp_path / "x.sqlite")))
+    yield open_storage(Settings(sqlite_path=str(tmp_path / "x.sqlite"), visibility_seconds=1))
     clock.reset()
 
 
@@ -47,6 +47,31 @@ def test_due_items(storage):
     t.write(Put({"pk": "a", "sk": "1", "gpk": "wait", "gsk": clock.stamp(10)}),
             Put({"pk": "a", "sk": "2", "gpk": "wait", "gsk": clock.stamp(20)}), Put({"pk": "a", "sk": "3"}))
     assert [i["sk"] for i in t.due("wait", clock.stamp(15))] == ["1"]
+
+
+def test_a_counter_never_passes_its_ceiling(storage):
+    t = storage.table
+    assert t.increment("a", "c", "used", 60, ceiling=100)
+    assert not t.increment("a", "c", "used", 41, ceiling=100)
+    assert t.increment("a", "c", "used", 40, ceiling=100)
+    assert t.increment("a", "c", "used", -100) and t.get("a", "c")["used"] == 0
+
+
+def test_queue_redelivers_then_gives_up(storage):
+    import time
+    q = storage.queue
+    q.send("payments", {"n": 1})
+    q.send("payments", {"n": 2})
+    m = q.receive("payments")
+    q.ack(m)
+    other = 3 - m.body["n"]
+    for i in range(1, 6):                                   # never acknowledged
+        got = q.receive("payments")
+        assert (got.body["n"], got.receives) == (other, i)
+        assert q.receive("payments") is None                # hidden while someone works on it
+        time.sleep(1.05)
+    assert q.receive("payments") is None
+    assert q.dead("payments") == [{"n": other}] and q.depth("payments") == 0
 
 
 def test_parallel_writers_do_not_lose_updates(tmp_path):

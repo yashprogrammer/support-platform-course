@@ -14,9 +14,13 @@
     POST /v1/tickets/{id}/reply | close                                (staff)
     GET  /v1/agents, POST /v1/agents/{name}    switch an agent on or off in your shop (admin)
     GET  /v1/people, POST /v1/people[/{id}]    logins of your shop     (admin)
+    GET  /v1/shops                    the companies you may manage     (admin, platform admin)
+    GET  /v1/documents[/{id}]         the help documents of a company  (admin, platform admin)
+    POST /v1/documents, /v1/documents/{id}/read | publish | take-down | delete, /v1/documents/undo
+    GET  /v1/pictures/{doc}/{name}    a picture from a document that an answer is based on
 
-The agents run inside the request, so POST /v1/chat answers when they are done.
-Tenant and user always come
+The API only saves the message and answers at once. The work happens in the
+worker, so a slow model never blocks the site. Tenant and user always come
 from the signed token. Someone else's data answers 404, like data that does
 not exist.
 
@@ -41,12 +45,15 @@ from ..agents.runs import Busy
 from ..core import keys
 from ..core.ratelimit import TokenBucket
 from ..core.tenants import TENANTS
+from ..knowledge.documents import MAX_BYTES, shop_for
+from ..knowledge.reader import FORMATS
 from ..security.gate import AGENTS
 from ..security.identity import NotAllowed, Principal
 from ..security.switches import is_off, turn
-from ..shop.seed import DEMO_CUSTOMER, STAFF, load
+from ..shop.seed import DEMO_CUSTOMER, PLATFORM, STAFF, load
 from ..shop.shop import NotPossible, cents, usd
 from .platform import Platform, build
+from .worker import Worker
 
 WEB = pathlib.Path(__file__).with_name("web")
 # Only a plain yes counts. "Yes, but only the lamp" is a new request, not a yes.
@@ -58,14 +65,18 @@ def prepare(app: FastAPI, p: Platform) -> None:
     app.state.p, app.state.limit = p, TokenBucket(p.cfg.requests_per_min)
 
 
-def create_app(platform: Platform | None = None) -> FastAPI:
+def create_app(platform: Platform | None = None, with_worker: bool = False) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         p = platform or await asyncio.to_thread(build)
         prepare(app, p)
         if p.cfg.app_env == "dev" and not p.storage.table.get(keys.shop("urban-nest"), "DOCS"):
             await asyncio.to_thread(load, p.storage.table, p.search)
+        worker = Worker(p)
+        if with_worker:
+            worker.start()
         yield
+        worker.stop.set()
 
     app = FastAPI(title="Support platform", version="1.0.0", lifespan=lifespan)
 
@@ -143,6 +154,18 @@ class NewPersonIn(BaseModel):
     role: str
 
 
+class NewDocumentIn(BaseModel):
+    shop: str | None = None
+    name: str = Field(max_length=300)
+    size: int
+    audience: str
+    replaces: str | None = None
+
+
+class ShopIn(BaseModel):
+    shop: str | None = None
+
+
 class PersonIn(BaseModel):
     role: str | None = None
     active: bool | None = None
@@ -165,12 +188,10 @@ def routes(app: FastAPI) -> None:
             if open_run and open_run["status"] == "waiting_confirmation":
                 # Typing is an answer too: a clear yes, or anything else as "no, because …".
                 p.runs.answer(open_run, bool(YES.fullmatch(body.message)), body.message)
-                p.engine.work(who.tenant, open_run["id"])
                 return {"run_id": open_run["id"], "conversation_id": conversation["id"]}
             if not open_run and p.helpdesk.write(conversation, body.message, body.send_id):
                 return {"run_id": None, "conversation_id": conversation["id"]}      # a person answers this chat
         run = p.runs.start(who.tenant, who.user_id, body.message, conversation, body.send_id)
-        p.engine.work(who.tenant, run["id"])               # the customer waits here
         return {"run_id": run["id"], "conversation_id": run["conversation_id"]}
 
     def my_run(p: Platform, who: Principal, run_id: str) -> dict:
@@ -184,6 +205,8 @@ def routes(app: FastAPI) -> None:
 
     @app.get("/v1/runs/{run_id}")
     def get_run(run_id: str, who: Who, p: P):
+        """The page asks this about once a second. On AWS an open stream would
+        hold one of the account's 10 machines for as long as a run takes."""
         run = my_run(p, who, run_id)
         steps = [e["text"] for e in p.storage.table.query(keys.run(who.tenant, run_id), "EV#")
                  if e["kind"] in ("step", "approval", "handoff")]
@@ -215,7 +238,6 @@ def routes(app: FastAPI) -> None:
     @app.post("/v1/runs/{run_id}/confirm", status_code=202)
     def confirm(run_id: str, body: ConfirmIn, who: Who, p: P):
         p.runs.answer(my_run(p, who, run_id), body.yes)
-        p.engine.work(who.tenant, run_id)
         return {"ok": True}
 
     @app.get("/v1/me")
@@ -332,6 +354,54 @@ def routes(app: FastAPI) -> None:
         turn(p.storage.table, who.tenant, name, on=body.enabled)
         return {"agent": name, "enabled": body.enabled}
 
+    # ------------------------------------------------------------ help documents
+    @app.get("/v1/shops")
+    def shops(who: Who):
+        if who.role not in ("admin", "platform_admin"):
+            raise NotAllowed("Only an admin can do this.")
+        return [{"id": t.id, "name": t.name} for t in TENANTS.values()
+                if t.id == who.tenant or who.role == "platform_admin"]
+
+    @app.get("/v1/documents")
+    def documents(who: Who, p: P, shop: str | None = None):
+        return p.library.list(shop_for(who, shop)) | {"formats": FORMATS}
+
+    @app.post("/v1/documents", status_code=201)
+    def new_document(body: NewDocumentIn, who: Who, p: P):
+        return p.library.create(who, shop_for(who, body.shop), body.name, body.size, body.audience, body.replaces)
+
+    @app.post("/v1/documents/undo")
+    def undo_documents(body: ShopIn, who: Who, p: P):
+        p.library.undo(who, shop_for(who, body.shop))
+        return {"ok": True}
+
+    @app.get("/v1/documents/{doc}")
+    def document(doc: str, who: Who, p: P, shop: str | None = None):
+        return p.library.read(shop_for(who, shop), doc)
+
+    @app.post("/v1/documents/{doc}/file")
+    async def document_file(doc: str, request: Request, who: Who, p: P, shop: str | None = None):
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > MAX_BYTES:
+                raise HTTPException(413, "The file is larger than 50 MB.")
+        await asyncio.to_thread(p.library.receive, shop_for(who, shop), doc, bytes(data))
+        return {"ok": True}
+
+    @app.post("/v1/documents/{doc}/{action}")
+    def document_action(doc: str, action: str, body: ShopIn, who: Who, p: P):
+        do = {"read": p.library.uploaded, "publish": p.library.publish, "take-down": p.library.take_down,
+              "delete": p.library.delete}.get(action)
+        if not do:
+            raise HTTPException(404)
+        do(who, shop_for(who, body.shop), doc)
+        return {"ok": True}
+
+    @app.get("/v1/pictures/{doc}/{name}")
+    def picture(doc: str, name: str, who: Who, p: P, shop: str | None = None):
+        return {"url": p.library.picture(who, shop, doc, name)}
+
     # ------------------------------------------------------------ health and pages
     @app.get("/healthz")
     def healthz():
@@ -350,6 +420,8 @@ def routes(app: FastAPI) -> None:
         """Local only: sign in as anyone without a password. Cognito does this on AWS."""
         if p.cfg.app_env != "dev":
             raise HTTPException(404)
+        if user in PLATFORM:
+            return {"token": p.identity.login_token(Principal("platform", user, PLATFORM[user])), "user": user, "role": PLATFORM[user]}
         known = user in STAFF or p.storage.table.get(keys.shop(tenant), f"USER#{user}")
         if tenant not in TENANTS or not known:
             raise HTTPException(404, "No such demo user")
@@ -380,6 +452,10 @@ def routes(app: FastAPI) -> None:
     def admin_page():
         return page("admin")
 
+    @app.get("/documents", response_class=HTMLResponse)
+    def documents_page():
+        return page("documents")
+
     @app.get("/signin.js")
     def signin_script():
         return Response((WEB / "signin.js").read_text(), media_type="text/javascript")
@@ -401,17 +477,18 @@ app = create_app()
 
 
 def main() -> None:
-    """The whole platform in one process: API and pages."""
+    """The whole platform in one process: API, pages and worker."""
     import argparse
 
     import uvicorn
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8100)
+    ap.add_argument("--no-worker", action="store_true", help="run the worker separately")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     for chatty in ("httpx", "httpx2"):
         logging.getLogger(chatty).setLevel(logging.WARNING)
-    uvicorn.run(create_app(), host="127.0.0.1", port=args.port, log_level="warning")
+    uvicorn.run(create_app(with_worker=not args.no_worker), host="127.0.0.1", port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

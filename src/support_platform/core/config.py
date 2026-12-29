@@ -19,6 +19,7 @@ class Settings:
     app_env: str = "dev"                  # dev | prod
     # storage
     sqlite_path: str = str(ROOT / "data" / "support.sqlite")
+    visibility_seconds: float = 30.0       # an unfinished message comes back after this
     # identity
     jwt_secret: str = DEV_SECRET
     # models: fake | provider:model
@@ -35,6 +36,9 @@ class Settings:
     # parcel tracking from another company, over MCP ("" = the pretend one in servers/)
     courier_mcp_url: str = ""
     courier_mcp_key: str = ""
+    # uploaded documents, read by LlamaParse. Without a key only .md and .txt work
+    llama_cloud_api_key: str = ""
+    llama_cloud_url: str = "https://api.cloud.llamaindex.ai"      # Europe: https://api.cloud.eu.llamaindex.ai
     # requests
     requests_per_min: int = 120          # per signed-in user
     trace: str = ""                       # langfuse | "" (off)

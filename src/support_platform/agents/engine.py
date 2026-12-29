@@ -1,10 +1,6 @@
-"""One customer message, from start to finish.
+"""One customer message, from start to finish: intake, agents, answer check.
 
-    1 intake ─┬─ attack → polite refusal
-              ├─ person → a human takes over
-              ├─ faq    → search + write + check
-              └─ request→ supervisor and its team (may pause for a yes)
-    → 5 answer check (one rewrite, then a human) → save → 7 resolution
+Runs in a worker, not in the web server.
 """
 from __future__ import annotations
 
@@ -44,10 +40,12 @@ class Engine:
         self.table, self.runs, self.team, self.checks = table, runs, team, checks
         self.search, self.models, self.identity = search, models, identity
 
-    # ------------------------------------------------------------ the API calls this
+    # ------------------------------------------------------------ the worker calls this
     def work(self, tenant: str, run_id: str) -> str:
         """Do as much of the run as possible. Returns its new status."""
-        run = self.runs.get(tenant, run_id)
+        run = self.runs.claim(tenant, run_id)
+        if run is None:
+            return "skipped"
         log.info("message from %s: %s", run["user_id"], run["input"])
         writer = recorder.set(lambda v: self._record(run, v))
         try:
@@ -108,7 +106,7 @@ class Engine:
         return str(out["messages"][-1].text)
 
     def _wait(self, run: dict, question) -> str:
-        """Save the question. The answer may take a day."""
+        """Save the question and free the worker. The answer may take a day."""
         saved = self.table.get(keys.run(run["tenant"], run["id"]), f"QUESTION#{question.value['plan']}")
         ask = {k: saved[k] for k in ("summary", "facts", "plan")} | {"interrupt": question.id}
         self.runs.update(run, message(run["tenant"], run["conversation_id"], "assistant",
@@ -199,6 +197,7 @@ class Engine:
         if unsolved or (state == "person" and not handed and not PROMISED.search(reply)):
             state = "unsolved"                          # nobody was called: the page offers a person instead
         cited, sources = citations.check(reply, self._found(run) if found is None else found)
+        sources = [{**s, **self.search.place(tenant, s["title"])} for s in sources]
         also: list[Put] = [message(tenant, cid, "assistant", cited, run_id=run["id"], sources=sources,
                                    offer_person=state == "unsolved")]
         if state == "person":

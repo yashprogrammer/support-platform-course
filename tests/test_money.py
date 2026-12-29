@@ -17,6 +17,15 @@ def all_items(order):
             "item_ids": [i["item_id"] for i in order["items"]]}
 
 
+def test_gift_card_return_credits_the_card_once(shop):
+    before = shop.user()["payment_methods"]["gift_card_7250692"]["balance"]
+    token, _ = shop.acting()
+    shop.call(token, RETURN, **all_items(shop.orders()[0]))
+    assert shop.user()["payment_methods"]["gift_card_7250692"]["balance"] == before      # not yet
+    shop.worker.drain()
+    assert round(shop.user()["payment_methods"]["gift_card_7250692"]["balance"] - before, 2) == 46.0
+
+
 def test_the_model_cannot_choose_the_amount(shop):
     """No tool even accepts an amount."""
     for t in shop.p.team.tools.values():
@@ -91,7 +100,8 @@ def test_approve(pending):
     pending.p.approvals.decide(pending.staff(), pending.approval["id"], True)
     pending.worker.drain()
     assert pending.refunds()[0]["cents"] == 163_575 and pending.refunds()[0]["approved_by"] == "amy"
-    assert "approved" in pending.chat(pending.run)[-1]
+    assert pending.bank()[0]["cents"] == 163_575
+    assert "approved" in pending.chat(pending.run)[-2]
 
 
 def test_reject_needs_a_reason_and_tells_the_customer(pending):
@@ -148,12 +158,3 @@ def test_a_shop_without_its_own_limit_still_sends_a_huge_refund_to_a_person(shop
     shop.p.approvals.decide(shop.staff(tenant=tenant), shop.approvals(tenant)[0]["id"], True)
     shop.worker.drain()
     assert len(shop.refunds(tenant)) == 1
-
-
-def test_a_refund_is_written_down(shop):
-    order = shop.orders()[0]
-    token, _ = shop.acting()
-    assert shop.call(token, RETURN, **all_items(order)).startswith("DONE")
-    [refund] = shop.refunds()
-    assert (refund["cents"], refund["order_id"]) == (4_600, order["order_id"])
-    assert shop.order(order["order_id"])["status"] == "return requested"

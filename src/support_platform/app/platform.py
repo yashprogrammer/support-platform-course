@@ -13,12 +13,15 @@ from ..ai.models import Models
 from ..core import tracing
 from ..core.config import Settings
 from ..integrations.courier import Courier
+from ..knowledge.documents import Library
+from ..knowledge.reader import LlamaParse
 from ..knowledge.search import Search, build_search
 from ..security.gate import PolicyGate
 from ..security.identity import Identity, build_identity
 from ..security.people import People, build_people
 from ..shop.approvals import Approvals
 from ..shop.helpdesk import Helpdesk
+from ..shop.payments import MockProvider, PaymentWorker
 
 
 @dataclass
@@ -35,11 +38,13 @@ class Platform:
     approvals: Approvals
     helpdesk: Helpdesk
     people: People
+    library: Library
+    payments: PaymentWorker
     team: Team
     engine: Engine
 
 
-def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | None = None) -> Platform:
+def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | None = None, parser=None) -> Platform:
     cfg = cfg or Settings.from_env()
     if issues := cfg.problems():
         raise RuntimeError("Unsafe production settings: " + "; ".join(issues))
@@ -51,10 +56,15 @@ def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | N
     search = build_search(cfg, table)
     models = Models(cfg, model_factory)
     courier = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key)
-    gate = ToolGate(table, identity, policy, checks, search, courier)
-    runs = Runs(table)
+    gate = ToolGate(table, identity, policy, checks, search, courier, storage.queue)
+    runs = Runs(table, storage.queue)
     team = Team(gate, models, identity, table, storage.checkpointer)
     return Platform(
-        cfg, storage, identity, policy, checks, search, models, gate, runs, Approvals(table, gate),
-        Helpdesk(table), build_people(cfg, table), team,
+        cfg, storage, identity, policy, checks, search, models, gate, runs,
+        Approvals(table, storage.queue),
+        Helpdesk(table), build_people(cfg, table),
+        Library(table, storage.queue, storage.files, search, models, checks,
+                parser or LlamaParse(cfg.llama_cloud_api_key, cfg.llama_cloud_url)),
+        PaymentWorker(table, MockProvider(table)),
+        team,
         Engine(table, runs, team, checks, search, models, identity))

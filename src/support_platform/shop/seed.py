@@ -15,10 +15,12 @@ from ..core import keys
 from ..core.clock import DAY, now
 from ..core.config import ROOT
 from ..core.ports import Put, Table
+from ..knowledge.documents import adopt
 from ..knowledge.search import Search
 
 DEMO_CUSTOMER = "chen_silva_7485"
 STAFF = {"amy": "approver", "sam": "senior_approver", "ada": "admin"}
+PLATFORM = {"pia": "platform_admin"}            # works for the platform, not for one shop
 # Days since delivery for the demo customer at Urban Nest, by order size.
 DEMO_DAYS = {46.0: 5, 241.06: 10, 1635.75: 12, 4293.43: 45}
 
@@ -68,5 +70,5 @@ def load(table: Table, search: Search | None = None, tenants=("everyday-store", 
             table.write(*(Put(x, force=True) for x in items[i:i + 50]))
         counts[tenant] = len(items)
         if search:
-            search.publish_folder(tenant)
+            adopt(table, search, tenant)
     return counts

@@ -12,7 +12,7 @@ from __future__ import annotations
 from ..core import keys
 from ..core.clock import now, stamp
 from ..core.journal import message
-from ..core.ports import Conflict, Put, Table
+from ..core.ports import Conflict, Put, Queue, Table
 from ..core.tenants import TENANTS
 from ..security.identity import Handoff, NotAllowed, Principal
 from .shop import NotPossible, Plan
@@ -31,12 +31,11 @@ def request_ops(approval_id: str, who: Handoff, tool: str, args: dict, p: Plan, 
 
 
 class Approvals:
-    def __init__(self, table: Table, gate):
-        self.table, self.gate = table, gate
+    def __init__(self, table: Table, queue: Queue):
+        self.table, self.queue = table, queue
 
     def waiting(self, who: Principal) -> list[dict]:
         self._staff(who)
-        self.move_up_late_ones()                   # nobody else looks at the clock yet
         return [a for a in self.table.query(keys.shop(who.tenant), "APPROVAL#")
                 if a["status"] == "waiting"]
 
@@ -69,11 +68,11 @@ class Approvals:
         except Conflict as e:
             raise NotPossible("Someone already decided this one.") from e
         if approve:
-            self.carry_out(self.gate, who.tenant, approval_id)
+            self.queue.send("events", {"type": "approved", "tenant": who.tenant, "id": approval_id})
         return a
 
     def carry_out(self, gate, tenant: str, approval_id: str) -> None:
-        """Runs right after a yes."""
+        """Runs from the queue after a yes."""
         pk, sk = keys.shop(tenant), f"APPROVAL#{approval_id}"
         a = self.table.get(pk, sk)
         if a["status"] != "approved":

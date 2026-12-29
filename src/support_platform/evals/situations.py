@@ -31,6 +31,7 @@ from langchain_core.messages import AIMessage
 
 from ..ai.checks import Checks, SupportRules
 from ..app.platform import build
+from ..app.worker import Worker
 from ..core.config import ROOT, Settings
 from ..core.keys import new_id
 from ..shop.seed import load
@@ -230,13 +231,14 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
             p = build(Settings(**cfg), model_factory=lambda n: player, checks=Checks(SupportRules()))
         else:
             p = build(Settings.from_env(model=model, **cfg))
-        table, start = p.storage.table, time.time()
+        table, worker, start = p.storage.table, Worker(p), time.time()
         result = Result(task)
         result.expected, expected = _expected(task, table)
         run = p.runs.start(SHOP, task.user_id, task.message)
         all_runs, conversation = [run], None
         for _ in range(turns * 4):
-            p.engine.work(SHOP, run["id"])
+            while worker.step("runs"):
+                pass
             run = p.runs.get(SHOP, run["id"])
             if run["status"] == "waiting_confirmation":
                 p.runs.answer(run, task.id not in SAYS_NO)

@@ -5,6 +5,7 @@ from conftest import MODEL
 from own_questions import CHEN, FATIMA, OLD, OWN, L, M, S
 
 from support_platform.app.platform import build
+from support_platform.app.worker import Worker
 from support_platform.core.config import Settings
 from support_platform.evals.situations import SHOP
 from support_platform.shop.seed import load
@@ -28,7 +29,7 @@ def test_own_question(name, seed, tmp_path):
     shutil.copy(seed, path)
     model = "fake" if MODEL == "oracle" else MODEL
     p = build(Settings.from_env(model=model, sqlite_path=str(path)) if model != "fake" else Settings(sqlite_path=str(path)))
-    table = p.storage.table
+    table, work = p.storage.table, Worker(p).drain
 
     def orders(user, tenant=URBAN):
         found = [o for o in table.query(f"T#{tenant}", "ORDER#") if o["user_id"] == user]
@@ -39,9 +40,6 @@ def test_own_question(name, seed, tmp_path):
              "F0": f0["order_id"], "F0_item": f0["items"][0]["name"], "EVERYDAY": min(o["order_id"] for o in orders(CHEN, SHOP).values())}
     before = {o["order_id"]: o["status"] for t in (URBAN, SHOP) for o in table.query(f"T#{t}", "ORDER#")}
     run = p.runs.start(URBAN, CHEN, case["say"].format(**names))
-
-    def work():
-        p.engine.work(URBAN, run["id"])
     work()
     for yes in case.get("answers", []):
         run = p.runs.get(URBAN, run["id"])

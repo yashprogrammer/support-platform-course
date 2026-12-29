@@ -44,6 +44,7 @@ const PAGES = [
   {path: "/", name: "Customer chat", icon: "chat", roles: ["customer"]},
   {path: "/approvals", name: "Support team", icon: "inbox", roles: ["approver", "senior_approver"]},
   {path: "/admin", name: "Admin", icon: "admin", roles: ["admin"]},
+  {path: "/documents", name: "Help documents", icon: "doc", roles: ["admin", "platform_admin"]},
 ];
 let laptop = false;
 

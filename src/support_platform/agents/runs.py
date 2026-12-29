@@ -1,13 +1,19 @@
-"""One customer message = one run: a record of what was asked, what happened
-and what was answered."""
+"""One customer message = one run.
+
+  start    save the run and the message, then put the run in the queue
+  claim    a worker takes the run
+  update   save its progress and, at the end, the answer
+
+A run that a killed worker had taken stays "running" for ever. Nobody notices.
+"""
 from __future__ import annotations
 
 from ..core import keys
 from ..core.clock import now
 from ..core.journal import message
-from ..core.ports import Conflict, Put, Table
+from ..core.ports import Conflict, Put, Queue, Table
 
-OPEN = ("running", "waiting_confirmation")
+OPEN = ("queued", "running", "waiting_confirmation")
 
 
 class Busy(Exception):
@@ -15,8 +21,8 @@ class Busy(Exception):
 
 
 class Runs:
-    def __init__(self, table: Table):
-        self.table = table
+    def __init__(self, table: Table, queue: Queue):
+        self.table, self.queue = table, queue
 
     # ------------------------------------------------------------ starting
     def conversation(self, tenant: str, user_id: str, conversation_id: str) -> dict | None:
@@ -41,7 +47,7 @@ class Runs:
         conversation = {**conversation, "run_id": run_id, "status": "open"}
         run = {"pk": keys.run(tenant, run_id), "sk": "RUN", "id": run_id, "tenant": tenant,
                "user_id": user_id, "conversation_id": conversation["id"], "input": text,
-               "status": "running", "at": now()}
+               "status": "queued", "at": now()}
         try:
             self.table.write(
                 Put(conversation), Put(run),
@@ -52,6 +58,7 @@ class Runs:
             if send_id and (same := self.get(tenant, run_id)):
                 return same                               # sent twice at the same moment
             raise Busy("another message arrived first") from e
+        self._queue(run)
         return run
 
     def active(self, conversation: dict) -> dict | None:
@@ -61,12 +68,14 @@ class Runs:
     def get(self, tenant: str, run_id: str) -> dict | None:
         return self.table.get(keys.run(tenant, run_id), "RUN")
 
+    def _queue(self, run: dict) -> None:
+        self.queue.send("runs", {"tenant": run["tenant"], "run_id": run["id"]})
 
     def answer(self, run: dict, yes: bool, text: str = "") -> None:
         """The customer replied to "shall I go ahead?". Continue the run."""
         if run["status"] != "waiting_confirmation":
             raise Busy("Nothing is waiting for an answer.")
-        run = {**run, "status": "running",
+        run = {**run, "status": "queued",
                "answer": {"yes": yes, "text": text, "plan": run["question"]["plan"],
                           "interrupt": run["question"]["interrupt"]}}
         try:
@@ -74,8 +83,20 @@ class Runs:
                 run["tenant"], run["conversation_id"], "customer", text or ("Yes" if yes else "No")))
         except Conflict as e:
             raise Busy("Already answered.") from e
+        self._queue(run)
 
     # ------------------------------------------------------------ working
+    def claim(self, tenant: str, run_id: str) -> dict | None:
+        """Take the run, or None if it is not ours to take."""
+        run = self.get(tenant, run_id)
+        if not run or run["status"] != "queued":
+            return None
+        run |= {"status": "running"}
+        try:
+            self.table.write(Put(run))
+            return run
+        except Conflict:
+            return None
 
     def update(self, run: dict, *also: Put, **changes) -> dict:
         """Change the run and save everything that belongs to it together."""

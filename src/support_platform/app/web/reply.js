@@ -13,8 +13,17 @@ function showReply(text, sources) {
     const words = make("div", "article rich"); write(words, s.text, [], []); d.append(head, words); list.append(d); open.push(d);
   });
   write(box, text, sources, open);
+  const shown = sources.filter(s => s.picture).slice(0, 2);
+  if (shown.length) { const row = make("div", "pictures"); row.append(...shown.map(s => picture(s.picture, "", s.text))); box.append(row); }
   if (sources.length) { list.prepend(sources.length > 1 ? "Sources" : "Source"); box.append(list); }
   return box;
+}
+
+// A picture from the document. It opens only for people who may see that document,
+// so the page first asks for its address.
+function picture(path, query, words) {
+  const img = make("img"); img.alt = words; img.loading = "lazy";
+  api(`/v1/pictures/${path}?${query.slice(1)}`).then(d => img.src = d.url).catch(() => img.remove()); return img;
 }
 
 // Our own small Markdown: paragraphs, headings, lists and tables.

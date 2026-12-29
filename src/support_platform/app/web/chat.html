@@ -64,7 +64,6 @@
 <script src="/signin.js"></script><script src="/reply.js"></script>
 <script>
 let token = "", me = null, conv = null, shown = "", busy = false;
-let latest = null;                                                  // the chat as last loaded
 const show = panel => $("app").dataset.open = panel;                 // small screens: one column at a time
 document.querySelectorAll("[data-show]").forEach(b => b.onclick = () => show(b.dataset.show));
 async function login() {
@@ -138,20 +137,25 @@ function head(data) {
 async function refresh(steps) {
   if (!conv) return; const id = conv, data = await api("/v1/conversations/" + id), key = JSON.stringify([data, steps]);
   if (id === conv && key !== shown) { shown = key; draw(data, steps); }
-  latest = data;
   return data;
 }
-// The answer comes back with the request itself, so the page can only wait.
-async function waiting(work, more = []) {
-  busy = true; $("send").disabled = true; draw({messages: [...(conv && latest?.id === conv ? latest.messages : []), ...more], run: {}}, ["Working on it"]);
-  try { await work(); } finally { busy = false; $("send").disabled = false; shown = ""; }
+async function follow(run) {
+  busy = true; $("send").disabled = true; const steps = ["Working on it"];
+  try {
+    await refresh(steps);
+    for (let state = "queued"; ["queued", "running"].includes(state);) {
+      await new Promise(done => setTimeout(done, 1000));
+      const r = await api("/v1/runs/" + run); state = r.status;
+      await refresh([...steps, ...r.steps.filter((s, i) => s !== r.steps[i - 1])]);
+    }
+  } finally { busy = false; $("send").disabled = false; }
   await Promise.all([refresh(), orders(), chats()]);
 }
 const fail = e => say(e.message);
-async function decide(run, yes) { document.querySelectorAll(".ask button").forEach(b => b.disabled = true); try { await waiting(() => api(`/v1/runs/${run}/confirm`, {yes})); } catch (e) { fail(e); shown = ""; refresh().catch(() => {}); } }
+async function decide(run, yes) { document.querySelectorAll(".ask button").forEach(b => b.disabled = true); try { await api(`/v1/runs/${run}/confirm`, {yes}); await follow(run); } catch (e) { fail(e); shown = ""; refresh().catch(() => {}); } }
 async function send(text) {
   if (!text || busy) return; $("text").value = ""; grow();
-  try { await waiting(async () => { conv = (await api("/v1/chat", {message: text, conversation_id: conv, send_id: crypto.randomUUID()})).conversation_id; }, [{role: "customer", text, at: Date.now() / 1000}]); } catch (err) { $("text").value = text; fail(err); }
+  try { const d = await api("/v1/chat", {message: text, conversation_id: conv, send_id: crypto.randomUUID()}); conv = d.conversation_id; if (d.run_id) await follow(d.run_id); else await Promise.all([refresh(), chats()]); } catch (err) { fail(err); }
 }
 function grow() { const t = $("text"); t.style.height = ""; t.style.height = Math.min(t.scrollHeight, 140) + "px"; t.style.overflow = t.scrollHeight > 140 ? "auto" : ""; }
 $("form").onsubmit = e => { e.preventDefault(); send($("text").value.trim()); };

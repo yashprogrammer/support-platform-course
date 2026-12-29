@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from support_platform.app.api import create_app
 from support_platform.app.platform import build
+from support_platform.app.worker import Worker
 from support_platform.core import clock
 from support_platform.core.config import Settings
 from support_platform.security.identity import Handoff, Principal
@@ -24,18 +25,13 @@ def seeded(tmp_path_factory):
     return path
 
 
-class NoWorker:
-    """The agents still run inside the request, so nothing is ever left to do."""
-    drain = staticmethod(lambda: None)
-
-
 class Shop:
     """The platform plus the few helpers every test needs."""
 
     def __init__(self, path, **settings):
         kw = {k: settings.pop(k) for k in ("model_factory", "checks") if k in settings}
         self.p = build(Settings(sqlite_path=str(path), **settings), **kw)
-        self.table, self.worker = self.p.storage.table, NoWorker()
+        self.table, self.worker = self.p.storage.table, Worker(self.p)
 
     def user(self, tenant=URBAN, user_id=DEMO_CUSTOMER):
         return self.table.get(f"T#{tenant}", f"USER#{user_id}")
@@ -49,14 +45,14 @@ class Shop:
         return sorted(got, key=lambda o: sum(i["price"] for i in o["items"]))
 
     def ask(self, text, tenant=URBAN, user_id=DEMO_CUSTOMER, conversation=None):
-        """Send a message and let the agents answer. Returns the run."""
+        """Send a message and let the worker finish. Returns the run."""
         run = self.p.runs.start(tenant, user_id, text, conversation)
-        self.p.engine.work(tenant, run["id"])
+        self.worker.drain()
         return self.p.runs.get(tenant, run["id"])
 
     def answer(self, run, yes=True, text=""):
         self.p.runs.answer(self.p.runs.get(run["tenant"], run["id"]), yes, text)
-        self.p.engine.work(run["tenant"], run["id"])
+        self.worker.drain()
         return self.p.runs.get(run["tenant"], run["id"])
 
     def conversation(self, run):
@@ -74,10 +70,13 @@ class Shop:
     def approvals(self, tenant=URBAN):
         return self.table.query(f"T#{tenant}", "APPROVAL#")
 
+    def bank(self):
+        return self.table.query("BANK")
 
     def acting(self, agent="refund_agent", tenant=URBAN, user_id=DEMO_CUSTOMER, text="test"):
         """A signed handoff for calling the tool gate without any model."""
         run = self.p.runs.start(tenant, user_id, text)
+        run = self.p.runs.claim(tenant, run["id"])
         return self.p.identity.sign_handoff(Handoff(
             tenant, user_id, agent, run["id"], run["conversation_id"])), run
 

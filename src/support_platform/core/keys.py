@@ -27,6 +27,10 @@ def docs(tenant: str, version: str) -> str:
     return f"T#{tenant}#DOCS#{version}"
 
 
+def places(tenant: str) -> str:
+    return f"T#{tenant}#PLACES"
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 

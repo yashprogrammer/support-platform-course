@@ -42,7 +42,7 @@ def test_a_full_refund_over_http(api):
     body = api.get(f"/v1/runs/{r['run_id']}/events", headers=head(api)).text
     assert "event: step" in body and "All done" in body.split("event: end")[1]
     chat = api.get(f"/v1/conversations/{r['conversation_id']}", headers=head(api)).json()
-    assert [m["role"] for m in chat["messages"]] == ["customer", "assistant", "customer", "assistant"]
+    assert [m["role"] for m in chat["messages"]] == ["customer", "assistant", "customer", "assistant", "update"]
 
 
 @pytest.mark.parametrize("words,done", [("yes please", True), ("Yes!", True), ("ok, go ahead", True),

@@ -22,7 +22,7 @@ import numpy as np
 from ..core import keys
 from ..core.clock import now, stamp
 from ..core.config import Settings
-from ..core.ports import Put, Table
+from ..core.ports import Delete, Put, Table
 from ..core.tenants import TENANTS
 
 
@@ -114,6 +114,7 @@ class Index(Protocol):
     """Where the parts of each document and their vectors live."""
     def save(self, tenant: str, doc: str, chunks: list[dict], vectors: np.ndarray) -> None: ...
     def read(self, tenant: str, doc: str, count: int) -> list[dict]: ...
+    def remove(self, tenant: str, doc: str, count: int) -> None: ...
     def nearest(self, tenant: str, docs: list[str], vector: np.ndarray, audience: str, k: int) -> list[dict]: ...
 
 
@@ -135,6 +136,11 @@ class TableIndex:
 
     def read(self, tenant, doc, count):
         return self.table.query(keys.docs(tenant, doc), "CHUNK#")
+
+    def remove(self, tenant, doc, count):
+        rows = [Delete(c["pk"], c["sk"]) for c in self.read(tenant, doc, count)]
+        for i in range(0, len(rows), 25):
+            self.table.write(*rows[i:i + 25])
 
     def nearest(self, tenant, docs, vector, audience, k):
         self._loaded = {key: v for key, v in self._loaded.items() if key[0] != tenant or key[1] in docs}
@@ -167,6 +173,22 @@ class Search:
         """Save one document. Nobody finds it until it is on the live list."""
         vectors = self.models.embed([f"{c['title']}\n{c['text']}" for c in chunks])
         self.index.save(tenant, doc, chunks, vectors)
+        rows = [Put({"pk": keys.places(tenant), "sk": f"{c['title']}|{doc}", "doc": doc, "place": c.get("place", ""),
+                     "picture": c.get("picture", "")}, force=True) for c in chunks if c.get("place") or c.get("picture")]
+        for i in range(0, len(rows), 25):
+            self.table.write(*rows[i:i + 25])
+
+    def remove(self, tenant: str, doc: str, count: int) -> None:
+        rows = [Delete(keys.places(tenant), f"{c['title']}|{doc}") for c in self.index.read(tenant, doc, count)]
+        for i in range(0, len(rows), 25):
+            self.table.write(*rows[i:i + 25])
+        self.index.remove(tenant, doc, count)
+
+    def place(self, tenant: str, title: str) -> dict:
+        """The page and picture behind a source, for documents that have them."""
+        rows = self.table.query(keys.places(tenant), f"{title}|")
+        live = self.live(tenant) if rows else []
+        return next(({k: r[k] for k in ("place", "picture") if r[k]} for r in rows if r["doc"] in live), {})
 
     # ------------------------------------------------------------ the live list
     def live(self, tenant: str) -> list[str]:
@@ -180,6 +202,10 @@ class Search:
         self.table.write(Put({**before, "docs": docs, "version": version, "at": now()}),
                          Put({"pk": keys.shop(tenant), "sk": f"RELEASE#{stamp()}", "docs": docs, "what": what, "at": now()}, force=True))
         return version
+
+    def releases(self, tenant: str) -> list[dict]:
+        """The last two live lists, newest first."""
+        return self.table.query(keys.shop(tenant), "RELEASE#", limit=2, newest_first=True)
 
     def id_of(self, name: str, text: str) -> str:
         return f"{name}-{keys.digest(type(self.models).__name__, type(self.index).__name__, text)[:8]}"

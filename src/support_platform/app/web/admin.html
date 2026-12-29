@@ -33,6 +33,8 @@ form{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin-top:16px}
   <main class="sheet" id="app" hidden data-title="Admin" data-text="Sign in to switch agents on or off and manage logins.">
     <h2>AI agents</h2><p>An agent that is off stops at once, in this shop only. Its work goes to the support team.</p>
     <div id="agents"></div>
+    <h2>Help documents</h2><p>The assistant answers general questions only from these.</p>
+    <a class="btn go" id="docs" href="/documents"><svg class="icon"><use href="#i-doc"/></svg>Manage help documents</a>
     <h2>People</h2><p>A blocked person is locked out at once, even if they are signed in.</p>
     <div class="wide"><table id="people"></table></div>
     <form id="add"><label class="stack">Name <input class="field" id="name" required maxlength="20" autocomplete="off"></label>

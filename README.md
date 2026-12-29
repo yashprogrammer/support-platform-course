@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `09-decision-checks`.** Its guide is [docs/steps/09-decision-checks.md](docs/steps/09-decision-checks.md).
+> **You are looking at branch `10-queue`.** Its guide is [docs/steps/10-queue.md](docs/steps/10-queue.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -91,14 +91,14 @@ The app is in `src/support_platform/`. Each folder has one job:
 
 | Folder | What is in it |
 |---|---|
-| `app/` | Starts everything: the API with its pages |
+| `app/` | Starts everything: the API with its pages, the worker |
 | `agents/` | The agents, their tools, and the engine that runs them |
 | `ai/` | The AI models, and the small yes/no checks |
-| `shop/` | Orders and refunds, approvals, support tickets |
-| `knowledge/` | The help articles: search them, name the source |
+| `shop/` | Orders and refunds, approvals, payments, support tickets |
+| `knowledge/` | The help articles: read documents, search them, name the source |
 | `integrations/` | Another company's service: the courier |
 | `security/` | Who you are and what you may do |
-| `adapters/` | The database: SQLite |
+| `adapters/` | The database and the queue: SQLite |
 | `core/` | What every other folder needs: settings, tracing and more |
 | `evals/` | Measures how good the agents are |
 

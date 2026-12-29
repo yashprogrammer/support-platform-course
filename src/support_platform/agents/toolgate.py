@@ -16,7 +16,7 @@ from ..ai.checks import Checks
 from ..core import keys
 from ..core.clock import DAY, now
 from ..core.journal import event
-from ..core.ports import Conflict, Put, Table
+from ..core.ports import Conflict, Put, Queue, Table
 from ..integrations.courier import Courier, CourierDown
 from ..knowledge.search import Search
 from ..security.gate import ACTIONS, PolicyGate, Ruling
@@ -49,9 +49,9 @@ Confirm = Callable[[dict], dict]          # shows the plan, returns {"yes": bool
 
 class ToolGate:
     def __init__(self, table: Table, identity: Identity, policy: PolicyGate, checks: Checks,
-                 search: Search, courier: Courier):
+                 search: Search, courier: Courier, queue: Queue):
         self.table, self.identity, self.policy = table, identity, policy
-        self.checks, self.search, self.courier = checks, search, courier
+        self.checks, self.search, self.courier, self.queue = checks, search, courier, queue
 
     # ------------------------------------------------------------ the door
     def call(self, token: str, tool: str, args: dict, confirm: Confirm) -> str:
@@ -299,11 +299,13 @@ class ToolGate:
                         return "DONE: already carried out."
                     approval = fresh
                 continue
+            if refund and refund["status"] == "pending":
+                self.queue.send("payments", {"tenant": tenant, "refund_id": refund["id"]})
             return result
         raise ServiceDown("The order system")
 
     def _refund(self, tenant: str, user_id: str, chain: str, tool: str, p: Plan, approval: dict | None) -> dict:
-        """The refund record. Until we have a worker, somebody pays it by hand."""
+        """The refund record. A worker pays it."""
         refund_id, waiting = keys.new_id("rf"), any(not m["done"] for m in p.money)
         return {"pk": keys.shop(tenant), "sk": f"REFUND#{refund_id}", "id": refund_id,
                 "user_id": user_id, "conversation_id": chain, "tool": tool,
