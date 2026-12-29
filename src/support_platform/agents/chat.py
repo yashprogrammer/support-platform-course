@@ -2,42 +2,36 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..ai.models import make_model
 from ..core import tracing
-from ..core.config import SHOP, Settings
-
-PROMPT = """You are the support assistant of Everyday Store, an online shop.
-Be friendly and brief. Always give the customer a clear, helpful answer.
-
-# Help articles
-
-{articles}"""
-
-
-def system_prompt() -> str:
-    """Our instructions and every help article, sent again with every message."""
-    return PROMPT.format(articles="\n\n".join(p.read_text() for p in sorted((SHOP / "docs").glob("*.md"))))
+from ..core.config import Settings
+from ..shop.store import Store
+from .agent import make_agent
+from .tools import Desk
 
 
 @dataclass
 class Reply:
     text: str
     tokens: int = 0                                     # what this answer used
+    steps: list[dict] = field(default_factory=list)     # the tools the agent called
 
 
 class Chat:
-    """The model remembers nothing. We send the whole conversation every time."""
+    """The agent remembers nothing. We send the whole conversation every time,
+    with the tools it called and what they answered."""
 
-    def __init__(self, cfg: Settings, model=None):
-        self.model = model or make_model(cfg.model, cfg)
+    def __init__(self, cfg: Settings, store: Store, model=None):
+        self.desk = Desk(store)
+        self.agent = make_agent(self.desk, model or make_model(cfg.model, cfg))
         self.id, self.messages = uuid.uuid4().hex, []
         tracing.turn_on(cfg.trace)
 
     def say(self, text: str) -> Reply:
-        question = {"role": "user", "content": text}
-        answer = self.model.invoke([{"role": "system", "content": system_prompt()}, *self.messages, question],
-                                   tracing.traced(self.id))
-        self.messages += [question, {"role": "assistant", "content": answer.text}]
-        return Reply(answer.text, (answer.usage_metadata or {}).get("total_tokens", 0))
+        before, steps = len(self.messages) + 1, len(self.desk.log)
+        self.messages = self.agent.invoke({"messages": [*self.messages, ("user", text)]}, tracing.traced(self.id))["messages"]
+        new = self.messages[before:]
+        tokens = sum((m.usage_metadata or {}).get("total_tokens", 0) for m in new if m.type == "ai")
+        return Reply(new[-1].text, tokens, self.desk.log[steps:])

@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `01-chatbot`.** Its guide is [docs/steps/01-chatbot.md](docs/steps/01-chatbot.md).
+> **You are looking at branch `02-tools`.** Its guide is [docs/steps/02-tools.md](docs/steps/02-tools.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -91,8 +91,9 @@ The app is in `src/support_platform/`. Each folder has one job:
 
 | Folder | What is in it |
 |---|---|
-| `agents/` | The chat |
+| `agents/` | The agent and its tools |
 | `ai/` | The AI models |
+| `shop/` | Orders and refunds |
 | `core/` | What every other folder needs: settings, tracing and more |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
