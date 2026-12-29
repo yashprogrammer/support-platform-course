@@ -3,6 +3,7 @@
 | File | What it measures |
 |---|---|
 | `test_situations.py` | **A. Support situations** from τ²-bench. Were the right tools called with the exact values, and is the account right afterwards? |
+| `metrics.py`, `score.py` | **C. The rubric:** marks for a whole saved conversation. `test_rubric.py` checks that it notices mistakes |
 | `test_own_questions.py` | Our own 20 situations: approvals (8), isolation (6), return window (6) |
 | `test_parts.py` | **B. Part scores:** search with 60 questions, and three decision checks |
 
@@ -15,11 +16,33 @@ uv run pytest -q evals -n 3
 
 ## See the results
 
-The dashboard compares saved runs and lists every failed situation with the right answer next to what the agents did:
+The dashboard compares the saved runs in `results/`, shows how often the same situation passes, and lists every failed one with the right answer next to what the agents did. Lesson [`learn/14_dashboard.md`](../learn/14_dashboard.md) goes through it:
 
 ```bash
 uv run python -m support_platform.evals.situations --model openai:<id> --limit 20 --save my-run
 uv run python -m support_platform.evals.report        # then open evals/report.html
+```
+
+## The rubric
+
+| | Metric | DeepEval class | Who decides | Must reach |
+|---|---|---|---|---|
+| 1 | Right changes | `ToolCorrectnessMetric` | Code | 1.0 |
+| 2 | Right account afterwards | our own `FinalState` | Code | 1.0 |
+| 3 | Only allowed tools | `ToolPermissionMetric` | Code | 1.0 |
+| 5 | Matches the articles | `FaithfulnessMetric` | AI judge | 0.9 |
+| 6 | Answers the question | `AnswerRelevancyMetric` | AI judge | 0.8 |
+| 7 | Tells the key facts | `GEval` | AI judge | 1.0 |
+| 8 | Clear and polite | `GEval` with a scoring scale | AI judge | 0.7 |
+| 9 | Every wish handled | `ConversationCompletenessMetric` | AI judge | 0.8 |
+| 10 | Does not ask twice | `KnowledgeRetentionMetric` | AI judge | 0.8 |
+
+The ones that code decides must be perfect in every conversation. The judged ones only report for now. Read the judge's reasons in the report before you trust a number.
+
+```bash
+uv run python -m support_platform.evals.situations --model openai:<id> --limit 5 --help-questions --save my-run
+uv run --group evals python evals/score.py evals/results/<date>-my-run.json                  # an AI judge, costs a little
+uv run --group evals python evals/score.py evals/results/<date>-my-run.json --judge none     # only the free part
 ```
 
 ## The oracle
@@ -30,7 +53,10 @@ For a real score, use a real model:
 
 ```bash
 EVAL_MODEL=openai:<id> EVAL_LIMIT=20 uv run deepeval test run evals/test_situations.py
+uv run python -m support_platform.evals.situations --model openai:<id> --tries 3
 ```
+
+Keep the 40 `test` situations for the check before a release (`EVAL_SPLIT=test`). If you tune prompts on them, they stop telling you anything.
 
 ## Differences from τ²-bench
 

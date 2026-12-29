@@ -1,4 +1,4 @@
-"""A. The support situations. Tools and final state."""
+"""A. The release evaluation. Tools and final state, for every try."""
 import os
 
 import pytest
@@ -9,11 +9,13 @@ from metrics import situation_metrics
 
 from support_platform.evals.situations import run_task, tasks
 
-TASKS = tasks()[:int(os.getenv("EVAL_LIMIT", "20"))]
+TASKS = tasks(os.getenv("EVAL_SPLIT", "train"))[:int(os.getenv("EVAL_LIMIT", "20"))]
+TRIES = int(os.getenv("EVAL_TRIES", "1"))
 
 
+@pytest.mark.parametrize("attempt", range(TRIES))
 @pytest.mark.parametrize("task", TASKS, ids=lambda t: f"task-{t.id}")
-def test_situation(task, fresh_seed):
+def test_situation(task, attempt, fresh_seed):
     r = run_task(task, fresh_seed, MODEL)
     if not r.expected:                         # nothing should change, so nothing may be called
         assert r.calls == [] and r.state_ok

@@ -1,0 +1,51 @@
+# Every change has to pass this before it can be merged. In the repository's settings,
+# protect the main branch and choose the three jobs below as required checks.
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DEEPEVAL_TELEMETRY_OPT_OUT: "1"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run pytest -q -n 4
+
+  # The oracle plays the answer key: free, no key needed. It proves that the platform can still
+  # carry out every correct answer, and that the evaluation still notices a wrong one.
+  situations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --group evals
+      - run: uv run pytest -q -n 4 evals
+
+  # The real model, three tries each. A situation counts only when every try passes. The job
+  # fails when the share of passed situations is lower than the score in evals/minimum.txt.
+  # It costs money, so it runs only when somebody puts the label "evaluate" on a pull request.
+  real-model:
+    if: contains(github.event.pull_request.labels.*.name, 'evaluate')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --extra local-search
+      - run: uv run python -m support_platform.evals.situations --model "$MODEL" --limit 20 --tries 3 --minimum "$(cat evals/minimum.txt)"
+        env:
+          MODEL: openai:gpt-6.2-sol
+          MODEL_EFFORT: low
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DECISION_MODEL: openai-decisions:gpt-6-luna
+          SEARCH_MODELS: fastembed

@@ -1,4 +1,4 @@
-"""The evaluation: 74 support situations from τ²-bench with known answers.
+"""The release evaluation: 114 support situations from τ²-bench with known answers.
 
 Each situation gets a fresh shop. The whole request goes in the first message,
 an automatic customer says yes when asked, and this is graded:
@@ -8,7 +8,7 @@ an automatic customer says yes when asked, and this is graded:
           answer key produces. Plain code decides, no AI judge.
 
     uv run python -m support_platform.evals.situations                     # check the evaluation itself
-    uv run python -m support_platform.evals.situations --model openai:<m> --limit 20
+    uv run python -m support_platform.evals.situations --model openai:<m> --limit 20 --tries 3
 
 `--model oracle` (the default) is not an AI. It copies the answer key through
 the real agents, tools, policy and database, which proves that the platform
@@ -50,6 +50,8 @@ class Task:
     user_id: str
     message: str
     actions: list[dict]                       # the changes in the answer key
+    held_back: bool
+    facts: list[str] = field(default_factory=list)          # what the customer must be told
 
 
 @dataclass
@@ -61,6 +63,10 @@ class Result:
     state_ok: bool = False
     seconds: float = 0
     tokens: int = 0
+    dollars: float = 0
+    turns: list[dict] = field(default_factory=list)         # the whole chat: {"role", "text"}
+    tools: list[dict] = field(default_factory=list)         # every tool call: {"agent", "name", "args", "result"}
+    articles: list[str] = field(default_factory=list)       # what the agents read in the help centre
 
     @property
     def tools_ok(self) -> bool:
@@ -118,19 +124,47 @@ def first_person(text: str) -> str:
     return text
 
 
-def tasks() -> list[Task]:
-    """74 situations. Another 40 stay in the drawer until 14 Release gate."""
+def _to_tell(key: dict) -> list[str]:
+    """The facts that the answer key wants the customer to hear."""
+    written = [x for x in key.get("nl_assertions") or [] if "tell" in x]
+    return written or [f"Agent should tell the user this value: {x}" for x in key.get("communicate_info") or []]
+
+
+# Questions for the help centre. τ²-bench has none, so they come from evals/questions_search.json.
+HELP = ("When will I get my money back?", "Can the refund go to a different card?", "When is shipping free?",
+        "Do I need to print a label for my return?", "Can I return an item if I opened the box?")
+
+
+def help_tasks() -> list[Task]:
+    """Nothing may change here. The answer has to match the articles."""
+    return [Task(f"help-{i}", "chen_silva_7485", q, [], False) for i, q in enumerate(HELP, 1)]
+
+
+# US dollars for a million tokens: read, read again from the provider's cache, written.
+# From OpenAI's price page, December 2026. An unknown model counts as the most expensive one.
+PRICES = {"openai:gpt-6.2-sol": (4.00, 0.20, 20.00), "openai:gpt-6-luna": (0.20, 0.02, 1.00)}
+
+
+def dollars(model: str, tokens: int, cached: int, written: int) -> float:
+    if model.startswith("fake"):
+        return 0
+    new, again, out = PRICES.get(model, max(PRICES.values()))
+    return ((tokens - cached - written) * new + cached * again + written * out) / 1_000_000
+
+
+def tasks(split: str = "all") -> list[Task]:
+    """split: train (74, for daily work) | test (40, only before a release) | all"""
     db = json.loads((DATA / "db.json").read_text())
     held = set(json.loads((DATA / "split_tasks.json").read_text())["test"])
     out = []
     for raw in json.loads((DATA / "tasks.json").read_text()):
         i = raw["user_scenario"]["instructions"]
         about = " ".join(i[k] for k in ("reason_for_call", "known_info", "task_instructions") if i.get(k))
-        actions = [tidy(a["name"], a["arguments"]) for a in raw["evaluation_criteria"]["actions"] if a["name"] in WRITES]
-        if raw["id"] not in held:
-            user_id = _customer(raw, db["users"], db["orders"])
-            text = first_person(about)
-            out.append(Task(raw["id"], user_id, text, actions))
+        task = Task(raw["id"], _customer(raw, db["users"], db["orders"]), first_person(about),
+                    [tidy(a["name"], a["arguments"]) for a in raw["evaluation_criteria"]["actions"]
+                     if a["name"] in WRITES], raw["id"] in held, _to_tell(raw["evaluation_criteria"]))
+        if split == "all" or task.held_back == (split == "test"):
+            out.append(task)
     return out
 
 
@@ -208,6 +242,35 @@ def _expected(task: Task, table, shop: str = SHOP) -> tuple[list[dict], dict]:
     return works, {"user": _facts(user), **{o: _facts(v) for o, v in orders.items()}}
 
 
+def _read(result: Result, text: str) -> None:
+    """One prompt that went to the chat model: the help articles in it."""
+    if "\nARTICLES:\n" in text:                                # a general question goes straight to the articles
+        result.articles.append(text.split("\nARTICLES:\n", 1)[1].strip())
+
+
+def _watch(p, task: Task, result: Result) -> None:
+    """Read everything that goes to the chat model."""
+    real = p.models.call
+
+    def call(route, messages, bound, **kw):
+        text = "\n".join(f"{m.content} {getattr(m, 'tool_calls', '')}" for m in messages)
+        _read(result, text)
+        return real(route, messages, bound, **kw)
+    p.models.call = call
+
+
+def _keep(result: Result, table, runs: list[dict], shop: str = SHOP) -> None:
+    """The whole chat and every tool call, for the rubric in evals/metrics.py."""
+    said = table.query(f"T#{shop}#C#{runs[0]['conversation_id']}", "MSG#")
+    result.turns = [{"role": m["role"], "text": m["text"]} for m in said]
+    for r in runs:
+        pk = f"T#{shop}#R#{r['id']}"
+        result.tools += [{"agent": e["data"]["agent"], "name": e["data"]["tool"], "args": e["data"]["args"], "result": e["data"]["result"]}
+                         for e in table.query(pk, "EV#") if e["kind"] == "tool_result"]
+        result.dollars += sum(dollars(m["model"], m["tokens"], m["cached"], m["written"]) for m in table.query(pk, "MODEL#"))
+    result.articles += [t["result"] for t in result.tools if t["name"] == "search_help"]
+
+
 def _changes(result: Result, table, runs: list[dict], shop: str = SHOP) -> None:
     """What the agents really changed."""
     for r in runs:
@@ -237,6 +300,7 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
         table, worker, start = p.storage.table, Worker(p), time.time()
         result = Result(task)
         result.expected, expected = _expected(task, table)
+        _watch(p, task, result)
         run = p.runs.start(SHOP, task.user_id, task.message)
         all_runs, conversation = [run], None
         for _ in range(turns * 4):
@@ -253,45 +317,60 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
             run = p.runs.start(SHOP, task.user_id, "Yes. Everything you need is in my first message.", conversation)
             all_runs.append(run)
         _changes(result, table, all_runs)
+        _keep(result, table, all_runs)
         result.state_ok, result.reply = _account(table, task.user_id) == expected, run.get("reply", "")
         result.seconds = time.time() - start
         return result
 
 
-def save(name: str, model: str, results: list[Result]) -> None:
+def save(name: str, model: str, split: str, results: list[Result], note: str = "") -> pathlib.Path:
     calls = lambda xs: [(x["name"], x["args"]) for x in xs]                # noqa: E731
     path = ROOT / "evals" / "results" / f"{time.strftime('%Y-%m-%d')}-{name}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({
-        "setup": model, "split": "practice", "date": time.strftime("%Y-%m-%d"),
+        **({"note": note} if note else {}),
+        "setup": model, "split": {"train": "practice", "test": "unseen"}.get(split, "practice"), "date": time.strftime("%Y-%m-%d"),
         "situations": [{"id": r.task.id, "passed": r.passed, "seconds": round(r.seconds, 1),
                         "tokens": r.tokens,
                         "message": r.task.message, "expected": calls(r.expected),
-                        "got": calls(r.calls), "reply": r.reply}
+                        "got": calls(r.calls), "reply": r.reply,
+                        "state_ok": r.state_ok, "facts": r.task.facts, "turns": r.turns, "tools": r.tools,
+                        "articles": list(dict.fromkeys(r.articles)), "dollars": round(r.dollars, 4)}
                        for r in results]}, indent=1, ensure_ascii=False))
+    return path
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="oracle")
+    ap.add_argument("--split", default="train", choices=["train", "test", "all"])
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--help-questions", action="store_true", help="add five questions for the help centre")
+    ap.add_argument("--tries", type=int, default=1, help="a situation passes only if every try passes")
+    ap.add_argument("--minimum", type=float, default=1.0, help="fail below this share, such as 0.65")
     ap.add_argument("--spoil", default="", choices=["", "skip", "wrong_value"])
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--save", default="", help="keep the results for the report page, under this name")
     a = ap.parse_args()
-    todo = tasks()[:a.limit or None]
+    todo = tasks(a.split)[:a.limit or None] + (help_tasks() if a.help_questions else [])
     with tempfile.TemporaryDirectory() as folder:
         seed = fresh_shop(pathlib.Path(folder))
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-            results = list(pool.map(lambda t: run_task(t, seed, a.model, a.spoil), todo))
-    for r in results:
-        if not r.passed:
-            print(f"FAIL {r.task.id:>4}  tools {'ok ' if r.tools_ok else 'BAD'}  state {'ok ' if r.state_ok else 'BAD'}  {r.reply[:90]!r}")
+            jobs = {t.id: [pool.submit(run_task, t, seed, a.model, a.spoil) for _ in range(a.tries)] for t in todo}
+            results = {i: [f.result() for f in fs] for i, fs in jobs.items()}
+    passed = [i for i, rs in results.items() if all(r.passed for r in rs) and not i.startswith("help-")]
+    for i, rs in results.items():
+        if not all(r.passed for r in rs):
+            bad = next(r for r in rs if not r.passed)
+            print(f"FAIL {i:>4}  tools {'ok ' if bad.tools_ok else 'BAD'}  state {'ok ' if bad.state_ok else 'BAD'}  "
+                  f"{bad.reply[:90]!r}")
+    flat = [r for rs in results.values() for r in rs]
     if a.save:
-        save(a.save, a.model, results)
-    passed = sum(r.passed for r in results)
-    print(f"\n{a.model}: {passed} of {len(todo)} situations passed, {sum(r.seconds for r in results) / len(results):.1f} s each")
-    return 0 if passed == len(todo) else 1
+        save(a.save, a.model, a.split, flat)
+    todo = [t for t in todo if not t.id.startswith("help-")]          # the rubric scores those
+    print(f"\n{a.model}: {len(passed)} of {len(todo)} situations passed all {a.tries} tries, "
+          f"{sum(r.seconds for r in flat) / len(flat):.1f} s and {sum(r.tokens for r in flat) // len(flat)} tokens each")
+    return 0 if len(passed) >= a.minimum * len(todo) else 1
 
 
 if __name__ == "__main__":

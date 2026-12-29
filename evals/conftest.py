@@ -2,7 +2,9 @@
 
     EVAL_MODEL   oracle (default, checks the platform) or a real model such as
                  openai:<name>, anthropic:<name>
+    EVAL_SPLIT   train (default) | test (the 40 held-back ones, release only)
     EVAL_LIMIT   how many evaluation situations (default 20)
+    EVAL_TRIES   every try has to pass (default 1; use 3 before a release)
 """
 import os
 import pathlib

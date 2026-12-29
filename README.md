@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `13-model-gateway`.** Its guide is [docs/steps/13-model-gateway.md](docs/steps/13-model-gateway.md).
+> **You are looking at branch `14-release-gate`.** Its guide is [docs/steps/14-release-gate.md](docs/steps/14-release-gate.md).
 
 <details>
   <summary>Table of contents</summary>
