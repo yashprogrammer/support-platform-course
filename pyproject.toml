@@ -1,0 +1,44 @@
+[project]
+name = "support-platform"
+version = "1.0.0"
+description = "KNA: customer support by AI agents, built step by step"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "langchain>=1.5.2,<1.6",
+    "langgraph>=1.2.24,<1.3",
+    "langchain-openai>=1.0",
+    "langchain-groq>=1.2.1",
+    "python-dotenv>=1.0",
+    "streamlit>=1.50",
+    "langfuse>=3",
+]
+
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.7",
+    "ipykernel>=6",                         # runs the notebooks in learn/
+    "nbclient>=0.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/support_platform"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
