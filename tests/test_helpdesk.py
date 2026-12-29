@@ -1,5 +1,7 @@
 """A person takes over a chat, answers in it, and gives it back."""
-from test_api import FATIMA, head, send
+from test_api import CHEN, FATIMA, head, send
+
+from support_platform.ai.checks import Checks, SupportRules
 
 URBAN, EVERYDAY = "urban-nest", "everyday-store"
 
@@ -72,3 +74,40 @@ def test_the_gift_card_balance(api):
     assert want and [c["balance"] for c in api.get("/v1/gift-cards", headers=head(api)).json()] == want
     assert api.get("/v1/gift-cards", headers=head(api, "amy", role="approver")).json() == []
 
+
+def test_the_assistant_later_knows_what_was_said(api):
+    """The next run is told what the person and the customer agreed."""
+    cid = send(api, "I want to talk to a human").json()["conversation_id"]
+    send(api, "The lamp is blue", conversation_id=cid)
+    amy = head(api, "amy", role="approver")
+    api.post(f"/v1/tickets/{cid}/reply", json={"text": "We will send a green lamp."}, headers=amy)
+    api.post(f"/v1/tickets/{cid}/close", headers=amy)
+    run = api.shop.p.runs.start(URBAN, CHEN, "What now?", api.shop.p.runs.conversation(URBAN, CHEN, cid))
+    told = str(api.shop.p.engine._briefing(run))
+    assert "A colleague told the customer: We will send a green lamp." in told
+    assert "The customer told a colleague: The lamp is blue" in told
+
+
+# ---------------------------------------------------------------- several questions in one message
+def test_several_questions_in_one_message(shop):
+    r = shop.ask("How long is the warranty? What is your return policy?")
+    assert r["outcome"] == "resolved"
+    checked = [e for e in shop.events(r, "check") if e["text"].startswith("evidence")]
+    assert len(checked) == 2                                                             # one search and one check for each
+
+
+def test_one_unknown_question_does_not_spoil_the_others(shop):
+    r = shop.ask("How long is the warranty? Do you sell unicorn saddles in Japan?")
+    assert r["outcome"] == "unsolved" and "24-month" in r["reply"]
+    last = shop.table.query(f"T#{URBAN}#C#{r['conversation_id']}", "MSG#")[-1]
+    assert last["offer_person"] and shop.table.query(f"T#{URBAN}", "TICKET#") == []       # offered, not decided for them
+
+
+def test_no_ticket_unless_the_reply_promised_a_person(make_shop):
+    class NeverHelped(SupportRules):
+        def _resolution(self, s):
+            return "person"
+    shop = make_shop(checks=Checks(NeverHelped()))
+    order = shop.orders()[0]["order_id"]
+    r = shop.ask(f"What is in order {order}?")
+    assert r["outcome"] == "unsolved" and shop.table.query(f"T#{URBAN}", "TICKET#") == []

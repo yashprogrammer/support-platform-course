@@ -4,7 +4,7 @@
 |---|---|
 | `test_situations.py` | **A. Support situations** from τ²-bench. Were the right tools called with the exact values, and is the account right afterwards? |
 | `test_own_questions.py` | Our own 20 situations: approvals (8), isolation (6), return window (6) |
-| `test_parts.py` | **B. Part scores:** search with 52 questions |
+| `test_parts.py` | **B. Part scores:** search with 60 questions, and three decision checks |
 
 ```bash
 uv sync --group evals
@@ -40,11 +40,19 @@ Our score cannot be compared with the public τ²-bench leaderboard. The whole s
 
 Measured on 26 December 2026 with 60 articles. Twelve questions are about articles that look alike, such as the electric kettle and the stove kettle.
 
-| Search | Re-ranking | Right article first | In the best 5 |
-|---|---|---|---|
-| `hash` | off | 71% | 85% |
-| `hash` | on | 71% | 96% |
-| `fastembed` | off | 90% | 100% |
-| `fastembed` | on | 90% | 100% |
+| Search | Re-ranking | Right article first | In the best 5 | Answerable questions answered | Unanswerable refused |
+|---|---|---|---|---|---|
+| `hash` | off | 71% | 85% | 81% | 88% |
+| `hash` | on | 71% | 96% | 65% | 88% |
+| `fastembed` | off | 90% | 100% | 73% | 88% |
+| `fastembed` | on | 90% | 100% | 79% | 100% |
 
-Re-ranking helps the simple word search a lot. With real embeddings it does not improve the order here. Measure before you add a part.
+With real embeddings, re-ranking does not improve the order here. Its scores help to decide whether there is enough evidence: more real questions are answered, and nothing is answered that no article covers.
+
+| Decision check, keyword rules | Right |
+|---|---|
+| Intake (24 messages) | 88% |
+| Untrusted text (16 texts) | 94% |
+| Memory (12 facts) | 100% |
+
+The rules were written before these questions, but by the same author, so expect lower scores on real messages.

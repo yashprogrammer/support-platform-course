@@ -83,7 +83,7 @@ def pending(shop):
 
 
 def test_nothing_moves_before_the_decision(pending):
-    assert pending.refunds() == []
+    assert pending.run["outcome"] == "waiting" and pending.refunds() == []
     assert pending.order(pending.approval["args"]["order_id"])["status"] == "delivered"
 
 

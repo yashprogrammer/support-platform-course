@@ -22,7 +22,7 @@
   </p>
 </div>
 
-> **You are looking at branch `08-human-approval`.** Its guide is [docs/steps/08-human-approval.md](docs/steps/08-human-approval.md).
+> **You are looking at branch `09-decision-checks`.** Its guide is [docs/steps/09-decision-checks.md](docs/steps/09-decision-checks.md).
 
 <details>
   <summary>Table of contents</summary>
@@ -93,7 +93,7 @@ The app is in `src/support_platform/`. Each folder has one job:
 |---|---|
 | `app/` | Starts everything: the API with its pages |
 | `agents/` | The agents, their tools, and the engine that runs them |
-| `ai/` | The AI models |
+| `ai/` | The AI models, and the small yes/no checks |
 | `shop/` | Orders and refunds, approvals, support tickets |
 | `knowledge/` | The help articles: search them, name the source |
 | `integrations/` | Another company's service: the courier |

@@ -1,38 +1,55 @@
-"""One customer message, from start to finish: the supervisor and its team
-answer it, and the answer is saved."""
+"""One customer message, from start to finish.
+
+    1 intake ─┬─ attack → polite refusal
+              ├─ person → a human takes over
+              ├─ faq    → search + write + check
+              └─ request→ supervisor and its team (may pause for a yes)
+    → 5 answer check (one rewrite, then a human) → save → 7 resolution
+"""
 from __future__ import annotations
 
 import json
 import logging
+import re
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
+from ..ai.checks import Checks, Verdict, recorder, wrong_numbers
+from ..ai.models import Models
 from ..core import keys
-from ..core.journal import message
-from ..core.ports import Table
+from ..core.journal import event, message
+from ..core.ports import Put, Table
+from ..core.tenants import TENANTS
 from ..core.tracing import traced
 from ..knowledge import citations
 from ..knowledge.search import Search
 from ..security.identity import Handoff, Identity
-from ..security.switches import AgentOff
+from ..security.switches import AgentOff, is_off
 from .agents import Acting, Team
 from .runs import Runs, ticket
 
 log = logging.getLogger(__name__)
+REFUSAL = "I can't help with that. I can help with your own orders, returns, refunds and questions about the shop."
 TO_PERSON = "I want to get this right, so a person will take over from here. They will reply in this chat."
+# The reply itself tells the customer that somebody will take care of it.
+PROMISED = re.compile(r"\b(person|human|colleague|specialist|someone|somebody|team member)\b[^.\n]{0,40}\b(will|is going to)\b", re.I)
+SEVERAL = re.compile(r"[,;]|\?.*\?|\b(and|also|plus)\b", re.I | re.S)        # maybe more than one question
 SORRY = "Something went wrong on our side. Please try again."
 
 
 class Engine:
-    def __init__(self, table: Table, runs: Runs, team: Team, search: Search, identity: Identity):
-        self.table, self.runs, self.team, self.search, self.identity = table, runs, team, search, identity
+    def __init__(self, table: Table, runs: Runs, team: Team, checks: Checks, search: Search,
+                 models: Models, identity: Identity):
+        self.table, self.runs, self.team, self.checks = table, runs, team, checks
+        self.search, self.models, self.identity = search, models, identity
 
     # ------------------------------------------------------------ the API calls this
     def work(self, tenant: str, run_id: str) -> str:
         """Do as much of the run as possible. Returns its new status."""
         run = self.runs.get(tenant, run_id)
         log.info("message from %s: %s", run["user_id"], run["input"])
+        writer = recorder.set(lambda v: self._record(run, v))
         try:
             return self._advance(run)
         except AgentOff as e:
@@ -41,6 +58,12 @@ class Engine:
         except Exception:
             log.exception("run %s failed", run_id)
             return self._finish(run, SORRY)
+        finally:
+            recorder.reset(writer)
+
+    def _record(self, run: dict, v: Verdict) -> None:
+        self.table.write(event(run["tenant"], run["id"], "check", f"{v.check}: {v.value}",
+                               check=v.check, value=v.value, p=round(v.p, 3), source=v.source))
 
     # ------------------------------------------------------------ the flow
     def _advance(self, run: dict) -> str:
@@ -49,6 +72,13 @@ class Engine:
         text = run["input"]
         snapshot = self.team.supervisor.get_state(config)
         if "answer" not in run:
+            kind = self.checks.intake(text)
+            if kind == "attack":
+                return self._finish(run, REFUSAL, config=config)
+            if kind == "person":
+                return self._finish(run, TO_PERSON, person="intake", config=config)
+            if kind == "faq":
+                return self._faq(run, text, config)
             step = {"messages": [*_unanswered(snapshot), HumanMessage(text, id=run["id"])]}
         else:
             step = Command(resume={run["answer"]["interrupt"]: run["answer"]})
@@ -58,6 +88,16 @@ class Engine:
         reply = self._run_team(step, config, context, snapshot)
         if not isinstance(reply, str):
             return self._wait(run, reply)
+        evidence, actions = self._evidence(run)
+        if self.checks.answer_unsupported(reply, evidence, actions):
+            bad = ", ".join(sorted(wrong_numbers(reply, evidence, actions)))
+            redo = HumanMessage("[The last reply was not sent, because it had claims the tools do not support"
+                                + (f": the numbers {bad}" if bad else "") +
+                                ". Write it again using only facts from the agents' reports.]")
+            reply = self._run_team({"messages": [redo]}, config, context, snapshot)
+            evidence, actions = self._evidence(run)
+            if not isinstance(reply, str) or self.checks.answer_unsupported(reply, evidence, actions):
+                return self._finish(run, TO_PERSON, person="answer_check")
         return self._finish(run, reply)
 
     def _run_team(self, step, config, context, snapshot):
@@ -76,10 +116,50 @@ class Engine:
                          status="waiting_confirmation", question=ask)
         return "waiting_confirmation"
 
+    def _faq(self, run: dict, text: str, config: dict) -> str:
+        """General questions skip the agents: cheaper and faster.
+        It is still the knowledge agent's job, so its off switch counts here."""
+        tenant = run["tenant"]
+        if is_off(self.table, tenant, "knowledge_agent"):
+            return self._finish(run, TO_PERSON, person="agent_off", config=config)
+        self.table.write(event(tenant, run["id"], "step", "Searching the help centre"))
+        questions = self._questions(run, text)
+        hits = {q: self.search.find(tenant, q) for q in questions}
+        known = [q for q in questions if self.checks.evidence(q, hits[q])]
+        missing = [q for q in questions if q not in known]
+        if not known:
+            return self._finish(run, "I could not find that in our help centre, so a person will take over from here.",
+                                person="no_evidence", config=config)
+        articles = "\n\n".join(dict.fromkeys(h.cite() for q in known for h in hits[q]))
+        if self.checks.untrusted(articles):
+            return self._finish(run, TO_PERSON, person="untrusted_document", config=config)
+        prompt = (f"You answer customers of {TENANTS[tenant].name}. Use only the articles. Answer "
+                  f"{'in one to three sentences' if len(questions) == 1 else 'each question in one or two sentences'}. Put the exact title of the article in square brackets after each fact, such as "
+                  f"[Topic: Section]."
+                  + (f" The articles do not answer this, so say that you could not find it: {' '.join(missing)}" if missing else "")
+                  + f"\nQUESTION: {text}\nARTICLES:\n{articles}")
+        reply = str(self.models.model("specialist").invoke([HumanMessage(prompt)], traced(run)).text)
+        if self.checks.answer_unsupported(reply, articles, []):
+            return self._finish(run, TO_PERSON, person="answer_check", config=config)
+        found = citations.articles(articles)
+        return self._finish(run, reply, config=config, kind="faq", found=found, unsolved=bool(missing))
+
+    def _questions(self, run: dict, text: str) -> list[str]:
+        """One search finds articles about one thing. So a message with several
+        questions is split first, and each one gets its own search."""
+        if not SEVERAL.search(text):
+            return [text]
+        prompt = ("Split this customer message into its separate questions. Write each one on its own line as a short, "
+                  "complete question that makes sense alone. Keep the customer's meaning and add nothing. If it is only "
+                  f"one question, write just that one.\nMESSAGE: {text}")
+        lines = str(self.models.model("specialist").invoke([HumanMessage(prompt)], traced(run)).text).splitlines()
+        return list(dict.fromkeys(q for x in lines if (q := re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", x).strip())))[:5] or [text]
+
     # ------------------------------------------------------------ context
 
     def _briefing(self, run: dict) -> str:
-        """News the supervisor should know. Data, not instructions."""
+        """Memory and news the supervisor should know. Data, not instructions."""
+        facts = [m["fact"] for m in self.table.query(keys.user(run["tenant"], run["user_id"]), "MEMORY#", 10)]
         rows = self.table.query(keys.conversation(run["tenant"], run["conversation_id"]), "MSG#", 30, newest_first=True)
         news = []
         for m in rows:                                  # also what was said while a person had the chat
@@ -88,9 +168,17 @@ class Engine:
             if before is not None:
                 news.append(before + m["text"])
         news = news[:10]
-        out = ""
+        out = f"\nTheir saved preferences: {json.dumps(facts)}." if facts else ""
         return out + (f"\nUpdates since your last reply: {json.dumps(news)}." if news else "")
 
+    def _evidence(self, run: dict) -> tuple[str, list[str]]:
+        """What the tools really returned, in this run and the ones before it."""
+        c = keys.conversation(run["tenant"], run["conversation_id"])
+        said = [m["text"] for m in self.table.query(c, "MSG#")]
+        results = [e["data"]["result"] for e in self.table.query(keys.run(run["tenant"], run["id"]), "EV#")
+                   if e["kind"] == "tool_result"]
+        actions = [r for r in results if r.startswith(("DONE", "HANDED OVER"))] + [t for t in said if "refund" in t and "way" in t]
+        return "\n".join([*said, *results, TENANTS[run["tenant"]].policy]), actions
 
     def _found(self, run: dict) -> list[dict]:
         """Every help article the search returned in this run, or that an earlier reply showed."""
@@ -101,17 +189,24 @@ class Engine:
         return [*(a for m in self.table.query(c, "MSG#") for a in m.get("sources", [])), *now]
 
     # ------------------------------------------------------------ the end
-    def _finish(self, run: dict, reply: str, *, person: str = "") -> str:
+    def _finish(self, run: dict, reply: str, *, person: str = "", config: dict | None = None,
+                kind: str = "request", found: list[dict] | None = None, unsolved: bool = False) -> str:
         """Save the reply and close the run in one step."""
         tenant, cid = run["tenant"], run["conversation_id"]
         handed = person or next((e["data"].get("reason", "handoff") for e in self.table.query(
             keys.run(tenant, run["id"]), "EV#") if e["kind"] == "handoff"), "")
-        state = "person" if handed else "answered"
-        cited, sources = citations.check(reply, self._found(run))
-        also = [message(tenant, cid, "assistant", cited, run_id=run["id"], sources=sources)]
+        state = "person" if handed else "resolved" if kind == "faq" else self.checks.resolution(run["input"], reply)
+        if unsolved or (state == "person" and not handed and not PROMISED.search(reply)):
+            state = "unsolved"                          # nobody was called: the page offers a person instead
+        cited, sources = citations.check(reply, self._found(run) if found is None else found)
+        also: list[Put] = [message(tenant, cid, "assistant", cited, run_id=run["id"], sources=sources,
+                                   offer_person=state == "unsolved")]
         if state == "person":
             also.append(ticket(tenant, cid, run["user_id"], handed or "not_resolved"))
         self.runs.update(run, *also, status="done", reply=cited, outcome=state)
+        if config:                                      # answered without the agents: tell them for next time
+            self.team.supervisor.update_state(config, {"messages": [
+                HumanMessage(run["input"], id=run["id"]), AIMessage(reply)]}, as_node="model")
         return "done"
 
 

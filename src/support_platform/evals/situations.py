@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 
 from langchain_core.messages import AIMessage
 
+from ..ai.checks import Checks, SupportRules
 from ..app.platform import build
 from ..core.config import ROOT, Settings
 from ..core.keys import new_id
@@ -226,7 +227,7 @@ def run_task(task: Task, seed: pathlib.Path, model: str = "oracle", spoil: str =
         cfg = {"sqlite_path": str(path)}
         if model == "oracle":
             player = Oracle(task, spoil)
-            p = build(Settings(**cfg), model_factory=lambda n: player)
+            p = build(Settings(**cfg), model_factory=lambda n: player, checks=Checks(SupportRules()))
         else:
             p = build(Settings.from_env(model=model, **cfg))
         table, start = p.storage.table, time.time()

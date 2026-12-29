@@ -62,13 +62,17 @@ class FakeSupportModel(BaseChatModel):
             return self._refund(said, results)
         if "modify_user_address" in self.tools:
             return self._order(said, results)
-        return "I have nothing to add."
+        return self._write_answer(said)              # no tools: write from the articles given
 
     # ------------------------------------------------------------ supervisor
     def _supervisor(self, said, results):
         low = said.lower()
+        if said.startswith("[The last reply was not sent"):
+            return "I could not confirm every detail, so I would rather not guess. A person will take over from here."
         if results:
             return _friendly(results[-1][1])
+        if m := re.search(r"remember (?:that )?(.+)", said, re.I):
+            return "remember_preference", {"fact": m.group(1).strip(" .")}
         if re.search(r"\b(human|real person|talk to a person)\b", low):
             return "transfer_to_human", {"reason": "the customer asked for a person"}
         if re.search(MONEY_BACK, low) and (re.search(ORDER, said) or re.search(r"\bmy\b|\bi\b", low)):
@@ -132,13 +136,22 @@ class FakeSupportModel(BaseChatModel):
             return "track_parcel", {"order_id": oid.group(0)}
         return ("get_order_details", {"order_id": oid.group(0)}) if oid else ("get_my_profile", {})
 
+    def _write_answer(self, said):
+        if said.startswith("Split this customer message"):
+            return re.sub(r"\?\s*", "?\n", said.split("MESSAGE:", 1)[1].strip())
+        return _first_article(said.split("ARTICLES:", 1)[-1])
+
 
 def _parcel(text: str) -> str:
+    if text.startswith("REMOVED"):
+        return "The courier's message was not safe to use, so I left it out. I can still check the order itself."
     lines = [x.rstrip(".") for x in text.splitlines() if x and not x.startswith(("<", "</"))]
     return f"The courier says: {'. '.join(lines)}."
 
 
 def _first_article(text: str) -> str:
+    if text.startswith(("NOT ENOUGH", "REMOVED")):
+        return "I could not find that in our help centre. A person will take over from here."
     m = re.search(r"\[(.+?)\]\n(.+?)(?=\n\n|\n</|\Z)", text, re.S)
     return f"{m.group(2).strip()} [{m.group(1)}]" if m else text[:400]
 
@@ -151,6 +164,7 @@ def _friendly(report: str) -> str:
     for start, say in (("DONE: ", "All done. "), ("DENIED: ", "I am sorry, I cannot do that. "),
                        ("NOT POSSIBLE: ", "I am sorry, that is not possible. "),
                        ("NOT DONE: ", "Okay, I have not changed anything. "),
+                       ("NEEDS A PERSON: ", "A person will take over from here. "),
                        ("UNAVAILABLE: ", "I am sorry, one of our systems is down. A person will take over from here. ")):
         if report.startswith(start):
             rest = report.removeprefix(start).split(" Do not")[0].split(" do not")[0]

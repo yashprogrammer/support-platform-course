@@ -1,8 +1,8 @@
 """The off switch for an agent. Each shop has its own, so one shop's admin can
 never stop an agent for another shop.
 
-It is checked in two places: before every model call of an agent and before
-every tool call.
+It is checked in three places: before every model call of an agent, before
+every tool call, and on the shortcut that answers general questions.
 """
 from __future__ import annotations
 

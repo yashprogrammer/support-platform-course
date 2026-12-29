@@ -28,6 +28,7 @@ ACTIONS = {
     "exchange_delivered_order_items": ["SendMoneyBack", "AfterDelivery"],
     "request_refund_approval": [],
     "transfer_to_human": ["Supervise"],
+    "remember_preference": ["Supervise"],
 }
 WHY = {
     "refund-limit": "This refund is above the shop's limit, so a person has to approve it.",

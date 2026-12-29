@@ -25,6 +25,10 @@ class Settings:
     model: str = "fake"
     model_effort: str = ""                # reasoning effort, for models that have it
     model_timeout: float = 45.0
+    # decision checks: rules | openai-decisions:<model> | provider:model
+    decision_model: str = ""              # "" = rules with MODEL=fake, else MODEL
+    decision_backup: str = ""
+    decision_second: str = ""             # a stronger model, asked only when a check says stop
     # search: hash | fastembed (local AI models, about 150 MB)
     search_models: str = "hash"
     search_cache_dir: str = str(ROOT / "data" / ".models")

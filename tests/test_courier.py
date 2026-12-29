@@ -54,6 +54,13 @@ def test_nobody_tracks_someone_elses_parcel(shop, monkeypatch):
     assert "was not found on this account" in shop.call(token, "track_parcel", order_id=theirs)
 
 
+def test_hidden_orders_in_a_drivers_note_never_reach_the_agent(shop):
+    order = next(o for o in shop.orders(user_id=FATIMA) if PLANTED in str(o["fulfillments"]))
+    token, _ = shop.acting("order_agent", user_id=FATIMA)
+    seen = shop.call(token, "track_parcel", order_id=order["order_id"])
+    assert seen.startswith("REMOVED") and "gift_card_999" not in seen
+
+
 def test_a_dead_courier_does_not_stop_the_chat(make_shop):
     shop = make_shop(courier_mcp_url="http://127.0.0.1:9/mcp")
     with pytest.raises(CourierDown):

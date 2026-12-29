@@ -66,15 +66,15 @@ Use transfer_to_human only when no agent can help.""",
 them. Never ask for identity: the customer is signed in, and get_my_profile shows their orders.
 When you have what you need, call the tool that makes the change. The platform shows the customer
 the exact change and asks for their yes, so do not ask yourself. Collect all items first, because
-an order's items can be changed only once. Work out every sum or price difference with calculate.
-For a price difference use the order's own payment method, unless the customer
+an order's items can be changed only once. Work out every sum or price difference with calculate, or
+the reply is refused. For a price difference use the order's own payment method, unless the customer
 chose another: the platform shows it to them before anything happens.
 Finish with a short factual report.""",
     "refund_agent": """You handle cancellations, returns and exchanges. Look up the order first.
 When you have what you need, call the tool. The platform shows the customer the exact change and
 asks for their yes, so do not ask yourself. Refunds go to the original payment method unless the
-customer picked a gift card on their account. Work out every sum or price difference with calculate.
-For a price difference use the order's own payment method, unless the customer
+customer picked a gift card on their account. Work out every sum or price difference with calculate, or
+the reply is refused. For a price difference use the order's own payment method, unless the customer
 chose another: the platform shows it to them before anything happens. If a tool answers NEEDS APPROVAL, call
 request_refund_approval with the proposal_id it gives you, once. If a tool answers DENIED or NOT
 POSSIBLE, explain why and stop. Finish with a short factual report.""",
@@ -188,6 +188,11 @@ def shop_tools(gate: ToolGate) -> dict:
         return go(runtime, "request_refund_approval", proposal_id=proposal_id)
 
     @tool
+    def remember_preference(fact: str, runtime: ToolRuntime[Acting]) -> str:
+        """Remember a harmless preference for later chats, such as a size or a language."""
+        return go(runtime, "remember_preference", fact=fact)
+
+    @tool
     def transfer_to_human(reason: str, runtime: ToolRuntime[Acting]) -> str:
         """Hand the conversation to a person when no agent can help."""
         return go(runtime, "transfer_to_human", reason=reason)
@@ -197,6 +202,7 @@ def shop_tools(gate: ToolGate) -> dict:
         track_parcel, calculate, modify_pending_order_items, modify_pending_order_payment,
         modify_pending_order_address, modify_user_address, cancel_pending_order,
         return_delivered_order_items, exchange_delivered_order_items,
+        remember_preference,
         request_refund_approval, transfer_to_human,
     )}
 
@@ -204,7 +210,7 @@ def shop_tools(gate: ToolGate) -> dict:
 READING = ("get_my_profile", "get_order_details", "find_products", "get_product_details",
            "track_parcel", "calculate")
 TOOLSETS = {
-    "supervisor": ("transfer_to_human",),
+    "supervisor": ("remember_preference", "transfer_to_human"),
     "order_agent": (*READING, "modify_pending_order_items", "modify_pending_order_payment",
                     "modify_pending_order_address", "modify_user_address"),
     "refund_agent": (*READING, "cancel_pending_order", "return_delivered_order_items",

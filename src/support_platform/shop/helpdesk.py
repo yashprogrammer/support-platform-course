@@ -21,8 +21,14 @@ from .shop import NotPossible
 
 WHY = {
     "customer": "The customer asked for a person",
+    "intake": "Asked for a person, or it sounds serious",
+    "no_evidence": "No help article answers the question",
+    "answer_check": "The reply did not pass its check, so it was not sent",
+    "untrusted_document": "A help article looks tampered with",
     "service_down": "One of our systems did not answer",
+    "risky_change": "The change looked risky",
     "agent_off": "The agent for this is switched off",
+    "not_resolved": "The assistant could not solve it",
 }
 
 

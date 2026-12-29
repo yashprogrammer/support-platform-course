@@ -3,6 +3,7 @@
 The agents never talk to the courier and never read its tool descriptions: they
 ask for one of the customer's own orders, and our code looks up the tracking
 number. The courier gets that number: no name, no address.
+Its answer is outside text, so the gate checks it for hidden instructions.
 
 COURIER_MCP_URL empty: start the pretend courier in servers/ on this computer.
 """

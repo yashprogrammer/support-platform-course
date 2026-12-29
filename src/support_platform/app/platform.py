@@ -8,6 +8,7 @@ from ..agents.agents import Team
 from ..agents.engine import Engine
 from ..agents.runs import Runs
 from ..agents.toolgate import ToolGate
+from ..ai.checks import Checks, build_checks
 from ..ai.models import Models
 from ..core import tracing
 from ..core.config import Settings
@@ -26,6 +27,7 @@ class Platform:
     storage: Storage
     identity: Identity
     policy: PolicyGate
+    checks: Checks
     search: Search
     models: Models
     gate: ToolGate
@@ -37,7 +39,7 @@ class Platform:
     engine: Engine
 
 
-def build(cfg: Settings | None = None, *, model_factory=None) -> Platform:
+def build(cfg: Settings | None = None, *, model_factory=None, checks: Checks | None = None) -> Platform:
     cfg = cfg or Settings.from_env()
     if issues := cfg.problems():
         raise RuntimeError("Unsafe production settings: " + "; ".join(issues))
@@ -45,13 +47,14 @@ def build(cfg: Settings | None = None, *, model_factory=None) -> Platform:
     table = storage.table
     identity, policy = build_identity(cfg), PolicyGate()
     tracing.turn_on(cfg.trace)
+    checks = checks or build_checks(cfg)
     search = build_search(cfg, table)
     models = Models(cfg, model_factory)
     courier = Courier(cfg.courier_mcp_url, cfg.courier_mcp_key)
-    gate = ToolGate(table, identity, policy, search, courier)
+    gate = ToolGate(table, identity, policy, checks, search, courier)
     runs = Runs(table)
     team = Team(gate, models, identity, table, storage.checkpointer)
     return Platform(
-        cfg, storage, identity, policy, search, models, gate, runs, Approvals(table, gate),
+        cfg, storage, identity, policy, checks, search, models, gate, runs, Approvals(table, gate),
         Helpdesk(table), build_people(cfg, table), team,
-        Engine(table, runs, team, search, identity))
+        Engine(table, runs, team, checks, search, models, identity))
